@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>VOLTA MENEJERİ</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow+Condensed:wght@300;400;600;700&family=Barlow:wght@300;400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+  <!-- HEADER -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand">
+        <span class="brand-volta">VOLTA</span>
+        <span class="brand-mgr">MENEJERİ</span>
+      </div>
+      <div class="season-info">Sezon 1 · Hafta <span id="weekNum">1</span></div>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn active" data-page="taktik">
+        <span class="nav-icon">⚙</span> TAKTİK
+      </button>
+      <button class="nav-btn" data-page="transfer">
+        <span class="nav-icon">⇄</span> TRANSFER
+      </button>
+      <button class="nav-btn" data-page="mac">
+        <span class="nav-icon">▶</span> MAÇ
+      </button>
+    </nav>
+    <div class="header-right">
+      <div class="budget-display">
+        <span class="budget-label">BÜTÇE</span>
+        <span class="budget-val" id="budgetDisplay">₺2.500.000</span>
+      </div>
+      <button id="goNextMatch" class="btn-primary">
+        SONRAKI MAÇ →
+      </button>
+    </div>
+  </header>
+
+  <main class="pages">
+
+    <!-- ========== TAKTİK ========== -->
+    <section id="page-taktik" class="page active">
+      <div class="page-inner">
+        <div class="taktik-layout">
+
+          <!-- SOL: Ayarlar -->
+          <aside class="taktik-controls">
+            <div class="control-block">
+              <label class="control-label">DİZİLİŞ</label>
+              <div class="formation-btns" id="formationBtns">
+                <button class="fmn-btn active" data-f="1-2-1">1-2-1</button>
+                <button class="fmn-btn" data-f="2-1-1">2-1-1</button>
+                <button class="fmn-btn" data-f="1-1-2">1-1-2</button>
+                <button class="fmn-btn" data-f="2-2-0">2-2-0</button>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <label class="control-label">TAKTİK STİL</label>
+              <div class="tactic-cards" id="tacticCards">
+                <button class="tactic-card active" data-t="tiki_taka">
+                  <span class="tc-name">TİKİ TAKA</span>
+                  <span class="tc-desc">Kısa pas, kontrol</span>
+                  <div class="tc-bars">
+                    <div class="tc-bar" style="--v:90%"><span>PAS</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:50%"><span>PRES</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:35%"><span>RİSK</span><div class="tc-fill"></div></div>
+                  </div>
+                </button>
+                <button class="tactic-card" data-t="wings">
+                  <span class="tc-name">KANAT OYUNU</span>
+                  <span class="tc-desc">Geniş açıl, orta yap</span>
+                  <div class="tc-bars">
+                    <div class="tc-bar" style="--v:60%"><span>PAS</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:55%"><span>PRES</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:45%"><span>RİSK</span><div class="tc-fill"></div></div>
+                  </div>
+                </button>
+                <button class="tactic-card" data-t="counter">
+                  <span class="tc-name">KONTRA ATAK</span>
+                  <span class="tc-desc">Derin savun, vur kaç</span>
+                  <div class="tc-bars">
+                    <div class="tc-bar" style="--v:50%"><span>PAS</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:40%"><span>PRES</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:55%"><span>RİSK</span><div class="tc-fill"></div></div>
+                  </div>
+                </button>
+                <button class="tactic-card" data-t="gegen">
+                  <span class="tc-name">GEGEN PRES</span>
+                  <span class="tc-desc">Önde yoğun baskı</span>
+                  <div class="tc-bars">
+                    <div class="tc-bar" style="--v:55%"><span>PAS</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:95%"><span>PRES</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:75%"><span>RİSK</span><div class="tc-fill"></div></div>
+                  </div>
+                </button>
+                <button class="tactic-card" data-t="park">
+                  <span class="tc-name">OTOBÜS PARK</span>
+                  <span class="tc-desc">Derin blok, sıkı savunma</span>
+                  <div class="tc-bars">
+                    <div class="tc-bar" style="--v:45%"><span>PAS</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:20%"><span>PRES</span><div class="tc-fill"></div></div>
+                    <div class="tc-bar" style="--v:20%"><span>RİSK</span><div class="tc-fill"></div></div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <label class="control-label">TAKTİK UYGUNLUK</label>
+              <div class="fit-display">
+                <div class="fit-score-wrap">
+                  <svg class="fit-ring" viewBox="0 0 80 80">
+                    <circle cx="40" cy="40" r="34" fill="none" stroke="#1a2a1a" stroke-width="8"/>
+                    <circle id="fitRingFill" cx="40" cy="40" r="34" fill="none" stroke="#4ade80" stroke-width="8"
+                      stroke-dasharray="213.6" stroke-dashoffset="213.6"
+                      stroke-linecap="round" transform="rotate(-90 40 40)"/>
+                    <text x="40" y="45" text-anchor="middle" fill="#fff" font-size="18" font-family="'Bebas Neue'" id="fitPct">0%</text>
+                  </svg>
+                </div>
+                <div id="fitDetails" class="fit-details">Diziliş ve kadro seçtikten sonra uygunluk görünür.</div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- ORTA: Saha -->
+          <section class="pitch-area">
+            <div class="pitch-wrap">
+              <div class="pitch-field" id="pitchField">
+                <!-- Saha çizgileri SVG -->
+                <svg class="pitch-lines" viewBox="0 0 600 360" preserveAspectRatio="none">
+                  <!-- Çim şeritleri -->
+                  <rect x="0" y="0" width="600" height="360" fill="#1a4a1a"/>
+                  <rect x="0" y="0" width="100" height="360" fill="#1d521d" opacity="0.5"/>
+                  <rect x="100" y="0" width="100" height="360" fill="#1a4a1a" opacity="0.5"/>
+                  <rect x="200" y="0" width="100" height="360" fill="#1d521d" opacity="0.5"/>
+                  <rect x="300" y="0" width="100" height="360" fill="#1a4a1a" opacity="0.5"/>
+                  <rect x="400" y="0" width="100" height="360" fill="#1d521d" opacity="0.5"/>
+                  <rect x="500" y="0" width="100" height="360" fill="#1a4a1a" opacity="0.5"/>
+                  <!-- Dış çizgi -->
+                  <rect x="4" y="4" width="592" height="352" fill="none" stroke="rgba(255,255,255,0.7)" stroke-width="2"/>
+                  <!-- Orta çizgi -->
+                  <line x1="300" y1="4" x2="300" y2="356" stroke="rgba(255,255,255,0.6)" stroke-width="1.5"/>
+                  <!-- Orta daire -->
+                  <circle cx="300" cy="180" r="55" fill="none" stroke="rgba(255,255,255,0.5)" stroke-width="1.5"/>
+                  <circle cx="300" cy="180" r="3" fill="rgba(255,255,255,0.7)"/>
+                  <!-- Sol kale alanı -->
+                  <rect x="4" y="120" width="60" height="120" fill="none" stroke="rgba(255,255,255,0.6)" stroke-width="1.5"/>
+                  <rect x="4" y="150" width="26" height="60" fill="none" stroke="rgba(255,255,255,0.5)" stroke-width="1.5"/>
+                  <line x1="4" y1="180" x2="0" y2="180" stroke="rgba(255,255,255,0.8)" stroke-width="3"/>
+                  <!-- Sağ kale alanı -->
+                  <rect x="536" y="120" width="60" height="120" fill="none" stroke="rgba(255,255,255,0.6)" stroke-width="1.5"/>
+                  <rect x="570" y="150" width="26" height="60" fill="none" stroke="rgba(255,255,255,0.5)" stroke-width="1.5"/>
+                  <line x1="596" y1="180" x2="600" y2="180" stroke="rgba(255,255,255,0.8)" stroke-width="3"/>
+                </svg>
+                <!-- Oyuncu slot'ları -->
+                <div id="pitchSlots" class="pitch-slots"></div>
+              </div>
+            </div>
+            <div class="bench-area">
+              <div class="bench-label">YEDEK KULÜBESI — Sürükle & Bırak</div>
+              <div id="benchList" class="bench-list"></div>
+            </div>
+          </section>
+
+          <!-- SAĞ: Kadro listesi -->
+          <aside class="squad-info">
+            <div class="control-label">11 ADAM KADRO</div>
+            <div id="squadInfoList" class="squad-info-list"></div>
+          </aside>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== TRANSFER ========== -->
+    <section id="page-transfer" class="page">
+      <div class="page-inner">
+        <div class="transfer-header">
+          <h2 class="page-title">TRANSFER PAZARI</h2>
+          <div class="transfer-filters">
+            <input class="search-input" id="searchInput" type="text" placeholder="Oyuncu ara..." />
+            <select class="filter-select" id="roleFilter">
+              <option value="">Tüm Pozisyonlar</option>
+              <option value="ST">ST - Forvet</option>
+              <option value="WG">WG - Kanat</option>
+              <option value="AM">AM - Ofansif Orta</option>
+              <option value="DM">DM - Ön Libero</option>
+              <option value="CB">CB - Stoper</option>
+              <option value="FB">FB - Bek</option>
+            </select>
+            <select class="filter-select" id="sortFilter">
+              <option value="overall">Genel Değer</option>
+              <option value="attack">Atak</option>
+              <option value="speed">Hız</option>
+              <option value="defense">Savunma</option>
+              <option value="passing">Pasör</option>
+            </select>
+          </div>
+        </div>
+        <div class="transfer-layout">
+          <div class="transfer-col">
+            <div class="transfer-col-header">
+              <span class="col-title">KULÜP KADROSU</span>
+              <span class="col-count" id="rosterCount">0 oyuncu</span>
+            </div>
+            <div id="clubRoster" class="player-grid"></div>
+          </div>
+          <div class="transfer-col">
+            <div class="transfer-col-header">
+              <span class="col-title">SERBEST OYUNCULAR</span>
+              <span class="col-count" id="freeCount">0 oyuncu</span>
+            </div>
+            <div id="freeAgents" class="player-grid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== MAÇ ========== -->
+    <section id="page-mac" class="page">
+      <div class="page-inner match-page-inner">
+
+        <!-- Skor çubuğu -->
+        <div class="scorebar">
+          <div class="score-team score-home">
+            <span class="team-name" id="homeName">BİZ</span>
+            <span class="team-tactic" id="homeTacticBadge">—</span>
+          </div>
+          <div class="score-center">
+            <div class="score-nums" id="score">0 — 0</div>
+            <div class="score-min" id="matchMinute">0'</div>
+          </div>
+          <div class="score-team score-away">
+            <span class="team-tactic" id="awayTacticBadge">—</span>
+            <span class="team-name" id="awayName">RAKİP</span>
+          </div>
+        </div>
+
+        <div class="match-layout">
+          <!-- Canvas -->
+          <div class="canvas-wrap">
+            <canvas id="pitchCanvas" width="900" height="540"></canvas>
+            <div class="canvas-controls">
+              <div class="ctrl-group">
+                <label class="ctrl-label">HIZ</label>
+                <div class="speed-btns">
+                  <button class="spd-btn active" data-s="1">1×</button>
+                  <button class="spd-btn" data-s="2">2×</button>
+                  <button class="spd-btn" data-s="4">4×</button>
+                  <button class="spd-btn" data-s="8">8×</button>
+                </div>
+              </div>
+              <div class="ctrl-group match-ctrl-btns">
+                <button id="startMatch" class="btn-primary">▶ BAŞLAT</button>
+                <button id="pauseMatch" class="btn-secondary">⏸ DURAKLAT</button>
+                <button id="resetMatch" class="btn-ghost">↺ SIFIRLA</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Yan panel -->
+          <div class="match-sidebar">
+            <div class="sidebar-block">
+              <div class="sb-title">MAÇA GENEL BAKIŞ</div>
+              <div class="match-stats-grid">
+                <div class="mstat"><span class="mstat-val" id="statPosHome">50</span><span class="mstat-lbl">Topa Sahip %</span><span class="mstat-val" id="statPosAway">50</span></div>
+                <div class="mstat-bar-wrap"><div class="mstat-bar" id="posBar"><div class="mstat-bar-home" style="width:50%"></div></div></div>
+                <div class="mstat"><span class="mstat-val" id="statShotsHome">0</span><span class="mstat-lbl">Şut</span><span class="mstat-val" id="statShotsAway">0</span></div>
+                <div class="mstat"><span class="mstat-val" id="statXgHome">0.0</span><span class="mstat-lbl">xG</span><span class="mstat-val" id="statXgAway">0.0</span></div>
+              </div>
+            </div>
+
+            <div class="sidebar-block">
+              <div class="sb-title">KADROLAR</div>
+              <div class="lineups-wrap">
+                <div>
+                  <div class="lineup-team-label" style="color:#60a5fa">BİZ</div>
+                  <ul id="homeLineupList" class="lineup-list"></ul>
+                </div>
+                <div>
+                  <div class="lineup-team-label" style="color:#f87171">RAKİP</div>
+                  <ul id="awayLineupList" class="lineup-list"></ul>
+                </div>
+              </div>
+            </div>
+
+            <div class="sidebar-block log-block">
+              <div class="sb-title">MAÇ OLAYLARI</div>
+              <div id="matchLog" class="match-log"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- GOL ANIMASYONU -->
+  <div class="goal-overlay" id="goalOverlay">
+    <div class="goal-text">GOL!</div>
+    <div class="goal-sub" id="goalSub"></div>
+  </div>
+
+  <script src="./js/app.js"></script>
+</body>
+</html>
