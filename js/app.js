@@ -198,6 +198,10 @@ function loadStorage(){
   const l=localStorage.getItem(LS.lineup);    if(l){try{G.lineup=JSON.parse(l);}catch{G.lineup={};}}
   const t=localStorage.getItem(LS.tactic);    if(t&&TACTICS[t]) G.tactic=t;
   const w=localStorage.getItem(LS.week);      if(w) G.week=+w;
+  // Eski kayıtlardan kalan geçersiz oyuncu id'lerini temizle
+  const validIds=new Set(G.players.map(p=>p.id));
+  for(const id of [...G.clubRoster]) if(!validIds.has(id)) G.clubRoster.delete(id);
+  for(const k of Object.keys(G.lineup)) if(!validIds.has(G.lineup[k])) delete G.lineup[k];
   buildOpponent(true);
 }
 
@@ -488,7 +492,10 @@ function getHomeLineup(){
   }));
 }
 function isLineupReady(){
-  return FORMATIONS[G.formation].every(s=>G.lineup[s.id]);
+  return FORMATIONS[G.formation].every(s=>{
+    const id=G.lineup[s.id];
+    return id && G.players.some(p=>p.id===id);
+  });
 }
 function updateScoreBar(){
   const aN=$('#awayName'); if(aN) aN.textContent=G.opponent.name;
@@ -519,8 +526,14 @@ const ctx=canvas.getContext('2d');
 
 function startMatch(){
   if(!isLineupReady()){alert('Tüm 6 pozisyonu (GK dahil) doldur!');return;}
-  buildOpponent();
-  resetSim();
+  try{
+    buildOpponent();
+    resetSim();
+  }catch(err){
+    console.error('Maç kurulumu hatası:',err);
+    alert('Maç başlatılamadı: '+err.message);
+    return;
+  }
   G.sim.running=true; G.sim.paused=false;
   addLog('Maç başladı!','info');
   G.sim.lastTs=performance.now();
@@ -677,11 +690,20 @@ function releaseBall(){
 // ═══════════════════════════════════════════════════════════════════
 function gameLoop(ts){
   if(!G.sim.running||G.sim.paused) return;
-  const raw=ts-G.sim.lastTs; G.sim.lastTs=ts;
+  // rAF zaman damgası kare başıdır; performance.now()'dan küçük olabilir → negatif dt engelle
+  let raw=ts-G.sim.lastTs; G.sim.lastTs=ts;
+  if(!isFinite(raw)||raw<0) raw=0;
   const dt=Math.min(raw,50)*G.sim.speed;
   G.sim.accum+=dt; G.sim.minuteAccum+=dt;
   const stepMs=1000/G.sim.logicHz;
-  while(G.sim.accum>=stepMs){ logicTick(stepMs/1000); G.sim.accum-=stepMs; }
+  try{
+    while(G.sim.accum>=stepMs){ logicTick(stepMs/1000); G.sim.accum-=stepMs; }
+  }catch(err){
+    console.error('Simülasyon hatası:',err);
+    addLog('⚠ Simülasyon hatası: '+err.message,'info');
+    G.sim.running=false;
+    return;
+  }
   while(G.sim.minuteAccum>=G.sim.minuteMs){
     G.sim.minute++; G.sim.minuteAccum-=G.sim.minuteMs;
     $('#matchMinute').textContent=`${G.sim.minute}'`;
