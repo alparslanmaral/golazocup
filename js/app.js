@@ -1,6 +1,8 @@
 // ╔══════════════════════════════════════════════════════════════════╗
-// ║  VOLTA MENEJERİ v3 — GELİŞMİŞ AI BEYİN + 6v6 + KALECİ         ║
-// ║  Her oyuncu kendi rolüne özgü karar ağacıyla düşünür            ║
+// ║  VOLTA MENEJERİ v4 — YENİ AI MOTORU (utility tabanlı)           ║
+// ║  Taşıyıcı: tara → puanla → karar ver → uygula                   ║
+// ║  Topsuz: destek noktası, arkaya koşu, oyun kurma                ║
+// ║  Savunma: pres ataması, adam markajı, savunma hattı             ║
 // ╚══════════════════════════════════════════════════════════════════╝
 
 // ── Yardımcılar ─────────────────────────────────────────────────────
@@ -23,14 +25,6 @@ function ptLineDist(px,py,x1,y1,x2,y2){
   const t=clamp(((px-x1)*dx+(py-y1)*dy)/len2,0,1);
   return dist(px,py, x1+t*dx, y1+t*dy);
 }
-// Çizgi segmenti kesişim kontrolü
-function segmentsIntersect(ax,ay,bx,by,cx,cy,dx,dy){
-  const d1x=bx-ax,d1y=by-ay,d2x=dx-cx,d2y=dy-cy;
-  const cross=d1x*d2y-d1y*d2x; if(Math.abs(cross)<1e-9) return false;
-  const t=((cx-ax)*d2y-(cy-ay)*d2x)/cross;
-  const u=((cx-ax)*d1y-(cy-ay)*d1x)/cross;
-  return t>=0&&t<=1&&u>=0&&u<=1;
-}
 
 function overallRating(p){
   const s=p.stats;
@@ -38,6 +32,7 @@ function overallRating(p){
   return Math.round((s.attack+s.defense+s.speed+s.physical+s.passing)/5);
 }
 function ovrClass(ovr){ return ovr>=82?'ovr-elite':ovr>=72?'ovr-good':ovr>=60?'ovr-avg':'ovr-weak'; }
+function cardTier(ovr){ return ovr>=82?'tier-elite':ovr>=72?'tier-good':ovr>=60?'tier-avg':'tier-weak'; }
 
 // ── Canvas ──────────────────────────────────────────────────────────
 const CW=900, CH=540;
@@ -47,16 +42,33 @@ const GOAL_DEPTH = 18;
 
 // ── Rol Tanımları (6v6 — GK dahil) ─────────────────────────────────
 const ROLES = {
-  GK:{ label:'GK', label_tr:'Kaleci',       weights:{gk:.7,physical:.15,speed:.15}, roam:55,  spacing:30 },
-  CB:{ label:'CB', label_tr:'Stoper',       weights:{defense:.6,physical:.4},       roam:68,  spacing:38 },
-  FB:{ label:'FB', label_tr:'Bek',          weights:{defense:.5,speed:.5},          roam:82,  spacing:40 },
-  DM:{ label:'DM', label_tr:'Ön Libero',    weights:{defense:.55,passing:.45},      roam:90,  spacing:40 },
-  AM:{ label:'AM', label_tr:'Ofansif Orta', weights:{attack:.5,passing:.5},         roam:105, spacing:44 },
-  WG:{ label:'WG', label_tr:'Kanat',        weights:{speed:.5,attack:.5},           roam:115, spacing:44 },
-  ST:{ label:'ST', label_tr:'Forvet',       weights:{attack:.65,physical:.35},      roam:100, spacing:46 },
+  GK:{ label:'GK', label_tr:'Kaleci',       weights:{gk:.7,physical:.15,speed:.15} },
+  CB:{ label:'CB', label_tr:'Stoper',       weights:{defense:.6,physical:.4} },
+  FB:{ label:'FB', label_tr:'Bek',          weights:{defense:.5,speed:.5} },
+  DM:{ label:'DM', label_tr:'Ön Libero',    weights:{defense:.55,passing:.45} },
+  AM:{ label:'AM', label_tr:'Ofansif Orta', weights:{attack:.5,passing:.5} },
+  WG:{ label:'WG', label_tr:'Kanat',        weights:{speed:.5,attack:.5} },
+  ST:{ label:'ST', label_tr:'Forvet',       weights:{attack:.65,physical:.35} },
 };
 
-// ── Dizilişler (5 alan oyuncusu + GK otomatik) ──────────────────────
+// Pozisyon uyumluluğu — pref → oynadığı rol → 0..1
+const COMPAT = {
+  GK:{GK:1},
+  CB:{CB:1, FB:.85, DM:.72},
+  FB:{FB:1, CB:.80, WG:.72, DM:.70},
+  DM:{DM:1, CB:.75, AM:.75, FB:.70},
+  AM:{AM:1, WG:.85, DM:.75, ST:.75},
+  WG:{WG:1, AM:.82, ST:.80, FB:.70},
+  ST:{ST:1, WG:.80, AM:.75},
+};
+function roleCompat(pref, role){
+  if(pref===role) return 1;
+  const c=COMPAT[pref]?.[role];
+  if(c!=null) return c;
+  return (pref==='GK'||role==='GK') ? .30 : .60;
+}
+
+// ── Dizilişler (5 alan oyuncusu + GK) ───────────────────────────────
 const FORMATIONS = {
   '1-2-1':[
     {id:'S0',role:'GK', xp:.06, yp:.50},
@@ -93,35 +105,36 @@ const FORMATIONS = {
 };
 
 // ── Taktikler ────────────────────────────────────────────────────────
+// key: taktiğin imza statı — oyuncunun bu statı yüksekse taktiği daha iyi uygular
 const TACTICS = {
   tiki_taka:{
-    name_tr:'Tiki Taka',   key:'passing',
-    passBias:.88, wingBias:.28, pressInt:.50, lineH:.16,
-    counterTrig:.20, defDepth:.40, riskFactor:.28, tempo:1.18, busFactor:.00,
+    name_tr:'Tiki Taka',   key:'passing',  signature:'pass',
+    passBias:.90, wingBias:.30, pressInt:.55, lineH:.16,
+    counterTrig:.20, defDepth:.40, risk:.30, tempo:1.15,
     desc:'Kısa pas üçgenleri, top kontrolü, kompakt alan',
   },
   wings:{
-    name_tr:'Kanat Oyunu', key:'speed',
-    passBias:.56, wingBias:.95, pressInt:.55, lineH:.26,
-    counterTrig:.35, defDepth:.46, riskFactor:.44, tempo:1.22, busFactor:.00,
+    name_tr:'Kanat Oyunu', key:'speed',    signature:'cross',
+    passBias:.58, wingBias:.95, pressInt:.55, lineH:.24,
+    counterTrig:.35, defDepth:.46, risk:.45, tempo:1.20,
     desc:'Kanatları kullan, derin koş, orta yap',
   },
   counter:{
-    name_tr:'Kontra Atak', key:'attack',
-    passBias:.46, wingBias:.56, pressInt:.36, lineH:-.06,
-    counterTrig:.92, defDepth:.74, riskFactor:.54, tempo:1.32, busFactor:.00,
+    name_tr:'Kontra Atak', key:'attack',   signature:'through',
+    passBias:.45, wingBias:.55, pressInt:.35, lineH:-.08,
+    counterTrig:.95, defDepth:.72, risk:.55, tempo:1.30,
     desc:'Derinde bekle, topu kapınca hızlı çık',
   },
   gegen:{
-    name_tr:'Gegen Pres',  key:'physical',
-    passBias:.50, wingBias:.50, pressInt:.96, lineH:.38,
-    counterTrig:.54, defDepth:.28, riskFactor:.78, tempo:1.55, busFactor:.00,
+    name_tr:'Gegen Pres',  key:'physical', signature:'tackle',
+    passBias:.52, wingBias:.50, pressInt:.95, lineH:.36,
+    counterTrig:.55, defDepth:.28, risk:.75, tempo:1.45,
     desc:'Önde yoğun baskı, hızlı top kazanma',
   },
   park:{
-    name_tr:'Otobüs Park', key:'defense',
-    passBias:.40, wingBias:.26, pressInt:.16, lineH:-.24,
-    counterTrig:.26, defDepth:.98, riskFactor:.16, tempo:.85, busFactor:.58,
+    name_tr:'Otobüs Park', key:'defense',  signature:'defend',
+    passBias:.42, wingBias:.28, pressInt:.18, lineH:-.22,
+    counterTrig:.30, defDepth:.95, risk:.18, tempo:.85,
     desc:'Derin blok, şut açısı kapat, bekle',
   },
 };
@@ -137,13 +150,12 @@ const G = {
     score:{home:0,away:0}, xg:{home:0,away:0}, shots:{home:0,away:0},
     possFrames:{home:0,away:0},
     speed:1,
-    ball:{ x:CW*.28,y:CH/2, vx:0,vy:0, friction:.91, carrier:null, phase:'loose', lastKicker:null },
+    ball:null,
     home:[], away:[],
+    counter:{home:0,away:0},      // kontra süresi (sn)
+    freezeT:0,                     // gol sonrası donma
     logicHz:60, lastTs:0, accum:0,
     minuteAccum:0, minuteMs:700,
-    counterTimer:0, interchangeCd:0,
-    tackleCd: new Map(),   // slotId → cooldown sn
-    eventCd:  new Map(),   // oyuncu slotId → olay bekleme sn
   },
 };
 
@@ -155,7 +167,7 @@ async function init(){
   loadStorage();
   bindUI();
   renderAll();
-  setupCanvas();
+  drawFrame();
 }
 
 async function loadPlayers(){
@@ -163,7 +175,6 @@ async function loadPlayers(){
   const raw = await res.json();
   G.players = raw.map(p=>({
     ...p,
-    // stats'ı flat erişim için kopyala (geriye dönük uyumluluk)
     attack:  p.stats.attack,
     defense: p.stats.defense,
     speed:   p.stats.speed,
@@ -179,7 +190,6 @@ function loadStorage(){
   else {
     const ids=G.players.map(p=>p.id); shuffle(ids);
     G.clubRoster=new Set(ids.slice(0,14));
-    // GK garantisi
     const gk=G.players.find(p=>p.pref==='GK');
     if(gk) G.clubRoster.add(gk.id);
     saveRoster();
@@ -217,7 +227,7 @@ function buildOpponent(onInit=false){
 
 function opponentAdapt(){
   if(G.sim.minute<10) return;
-  G.opponent.adaptTimer-=G.sim.logicHz;
+  G.opponent.adaptTimer--;
   if(G.opponent.adaptTimer>0) return;
   const losing=G.sim.score.away<G.sim.score.home;
   const leading=G.sim.score.away>G.sim.score.home;
@@ -225,10 +235,11 @@ function opponentAdapt(){
   const pick=keys[0|Math.random()*keys.length];
   if(pick!==G.opponent.tactic){
     G.opponent.tactic=pick;
-    addLog(`Rakip taktik: ${TACTICS[pick].name_tr}`,'info');
+    addLog(`Rakip taktik değiştirdi: ${TACTICS[pick].name_tr}`,'info');
     updateScoreBar();
+    for(const a of G.sim.away) applyTacticToAgent(a, TACTICS[pick]);
   }
-  G.opponent.adaptTimer=(30+Math.random()*30)*G.sim.logicHz;
+  G.opponent.adaptTimer=30+(0|Math.random()*30);
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -279,6 +290,34 @@ function syncUI(){
 }
 function renderAll(){ syncUI(); renderTaktik(); renderTransfer(); renderLineups(); updateFitUI(); updateScoreBar(); }
 
+// ── Yüz görseli — img/faces/{id}.png, yoksa baş harfler ──────────
+function faceHTML(p, cls='sc-face'){
+  const initials=p.name.split(' ').map(w=>w[0]).slice(0,2).join('');
+  return `<div class="${cls}">
+    <img src="img/faces/${p.id}.png" alt="" loading="lazy"
+      onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+    <span class="face-initials" style="display:none">${initials}</span>
+  </div>`;
+}
+
+// FIFA tarzı mini kart HTML'i
+function playerCardHTML(p, role){
+  const ovr=overallRating(p);
+  const isGK=p.pref==='GK';
+  const stats=isGK
+    ?[['KAL',p.gk],['REF',p.speed],['FİZ',p.physical]]
+    :[['ATK',p.attack],['DEF',p.defense],['HIZ',p.speed],['FİZ',p.physical],['PAS',p.passing]];
+  const statHTML=stats.map(([k,v])=>`<span class="sc-stat"><b>${v}</b>${k}</span>`).join('');
+  return `
+    <div class="sc-head">
+      <span class="sc-ovr ${ovrClass(ovr)}">${ovr}</span>
+      <span class="sc-pos">${role||p.pref}</span>
+    </div>
+    ${faceHTML(p)}
+    <div class="sc-name">${p.name.split(' ').pop()}</div>
+    <div class="sc-stats">${statHTML}</div>`;
+}
+
 // ── Taktik Sayfası ────────────────────────────────────────────────
 function renderTaktik(){ renderPitchSlots(); renderBench(); renderSquadInfo(); }
 
@@ -289,31 +328,37 @@ function renderPitchSlots(){
     const pid=G.lineup[slot.id];
     const player=pid?G.players.find(p=>p.id===pid):null;
     const zone=document.createElement('div');
-    zone.className='slot-zone'+(player?' filled':'');
-    zone.style.left=`${slot.xp*100}%`; zone.style.top=`${slot.yp*100}%`;
+    zone.className='slot-card'+(player?` filled ${cardTier(overallRating(player))}`:'');
+    zone.style.left=`clamp(50px, ${slot.xp*100}%, calc(100% - 50px))`;
+    zone.style.top=`clamp(68px, ${slot.yp*100}%, calc(100% - 68px))`;
     zone.dataset.slotId=slot.id; zone.dataset.role=slot.role;
     if(player){
-      const ovr=overallRating(player);
-      zone.innerHTML=`<button class="slot-remove">×</button>
-        <span class="slot-filled-role">${slot.role}</span>
-        <span class="slot-filled-name">${player.name.split(' ')[0]}</span>
-        <span class="slot-filled-name" style="font-size:9px;color:var(--text3)">${ovr}</span>`;
+      zone.innerHTML=`<button class="slot-remove">×</button>${playerCardHTML(player,slot.role)}`;
       zone.querySelector('.slot-remove').addEventListener('click',e=>{
         e.stopPropagation(); delete G.lineup[slot.id]; saveLineup(); renderTaktik(); updateFitUI();
       });
-    } else { zone.innerHTML=`<span class="slot-role">${slot.role}</span>`; }
+      zone.draggable=true;
+      zone.addEventListener('dragstart',e=>{e.dataTransfer.setData('playerId',player.id);zone.classList.add('dragging');});
+      zone.addEventListener('dragend',()=>zone.classList.remove('dragging'));
+    } else {
+      zone.innerHTML=`<span class="slot-role">${slot.role}</span><span class="slot-hint">sürükle</span>`;
+    }
     zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('dragover');});
     zone.addEventListener('dragleave',()=>zone.classList.remove('dragover'));
     zone.addEventListener('drop',e=>{
       e.preventDefault(); zone.classList.remove('dragover');
       const pid2=+e.dataTransfer.getData('playerId'); if(!pid2) return;
-      // Pozisyon uyumu kontrolü
       const p=G.players.find(x=>x.id===pid2);
       if(p && slot.role==='GK' && p.pref!=='GK'){
         if(!confirm(`${p.name} kaleci değil. Yine de yerleştir?`)) return;
       }
-      for(const k of Object.keys(G.lineup)) if(G.lineup[k]===pid2) delete G.lineup[k];
-      G.lineup[slot.id]=pid2; saveLineup(); renderTaktik(); updateFitUI();
+      // Kart karta bırakıldıysa yer değiştir
+      const prevPid=G.lineup[slot.id];
+      let oldSlot=null;
+      for(const k of Object.keys(G.lineup)) if(G.lineup[k]===pid2){ oldSlot=k; delete G.lineup[k]; }
+      G.lineup[slot.id]=pid2;
+      if(prevPid && oldSlot) G.lineup[oldSlot]=prevPid;
+      saveLineup(); renderTaktik(); updateFitUI();
     });
     cont.appendChild(zone);
   }
@@ -326,11 +371,9 @@ function renderBench(){
   if(!bench.length){list.innerHTML='<span style="font-size:12px;color:var(--text3)">Tüm oyuncular sahada.</span>';return;}
   for(const p of bench){
     const card=document.createElement('div');
-    card.className='bench-card'; card.draggable=true; card.dataset.playerId=p.id;
-    const ovr=overallRating(p);
-    card.innerHTML=`<span class="bench-pos">${p.pref}</span>
-      <span class="bench-name">${p.name.split(' ')[0]}</span>
-      <span class="bench-ovr ${ovrClass(ovr)}">${ovr}</span>`;
+    card.className=`slot-card bench filled ${cardTier(overallRating(p))}`;
+    card.draggable=true; card.dataset.playerId=p.id;
+    card.innerHTML=playerCardHTML(p);
     card.addEventListener('dragstart',e=>{e.dataTransfer.setData('playerId',p.id);card.classList.add('dragging');});
     card.addEventListener('dragend',()=>card.classList.remove('dragging'));
     list.appendChild(card);
@@ -345,8 +388,10 @@ function renderSquadInfo(){
     const row=document.createElement('div'); row.className='squad-info-row';
     if(player){
       const ovr=overallRating(player);
+      const fit=roleCompat(player.pref,slot.role);
+      const fitTxt=fit>=1?'':fit>=.75?' ~':' !';
       row.innerHTML=`<span class="sir-pos">${slot.role}</span>
-        <span class="sir-name">${player.name}</span>
+        <span class="sir-name">${player.name}${fitTxt}</span>
         <span class="sir-ovr ${ovrClass(ovr)}">${ovr}</span>`;
     } else {
       row.innerHTML=`<span class="sir-pos" style="color:var(--text3)">${slot.role}</span>
@@ -358,16 +403,19 @@ function renderSquadInfo(){
 
 function updateFitUI(){
   const lineup=getHomeLineup();
-  let sum=0,cnt=0,bonus=0;
   const tac=TACTICS[G.tactic];
+  let sum=0,cnt=0;
   for(const sl of lineup){
     if(!sl.player) continue;
     const w=ROLES[sl.role]?.weights||{}; let s=0;
     for(const k of Object.keys(w)) s+=(sl.player[k]||0)*w[k];
-    sum+=s; cnt++;
-    if(sl.player.pref===sl.role) bonus+=4;
+    // Pozisyon uyumu + taktik imza statı
+    const compat=roleCompat(sl.player.pref,sl.role);
+    const tacAff=(sl.player[tac.key]||50)/100;
+    sum += s*(.6+.4*compat) * (.85+.3*tacAff);
+    cnt++;
   }
-  const score=cnt?clamp((sum/cnt+bonus)/(100+cnt*4),0,1):0;
+  const score=cnt?clamp(sum/cnt/95,0,1):0;
   const pct=Math.round(score*100);
   const offset=213.6*(1-score);
   const fill=$('#fitRingFill');
@@ -409,7 +457,8 @@ function renderPlayerList(sel,players,actionFn){
     const ovr=overallRating(p);
     const card=document.createElement('div'); card.className='player-card-tr';
     const isGK=p.pref==='GK';
-    card.innerHTML=`<div class="pc-ovr-badge ${ovrClass(ovr)}">${ovr}</div>
+    card.innerHTML=`${faceHTML(p,'tr-face')}
+      <div class="pc-ovr-badge ${ovrClass(ovr)}">${ovr}</div>
       <div class="pc-info">
         <div class="pc-name">${p.name} <span style="font-size:10px;color:var(--text3)">${p.age||''}</span></div>
         <div class="pc-pos">${p.pref} · ${ROLES[p.pref]?.label_tr||p.pref}</div>
@@ -463,15 +512,11 @@ function renderLineups(){
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// CANVAS
+// MAÇ KURULUMU
 // ═══════════════════════════════════════════════════════════════════
 const canvas=$('#pitchCanvas');
 const ctx=canvas.getContext('2d');
-function setupCanvas(){ drawField(); }
 
-// ═══════════════════════════════════════════════════════════════════
-// MAÇ BAŞLATMA
-// ═══════════════════════════════════════════════════════════════════
 function startMatch(){
   if(!isLineupReady()){alert('Tüm 6 pozisyonu (GK dahil) doldur!');return;}
   buildOpponent();
@@ -484,7 +529,7 @@ function startMatch(){
 function pauseMatch(){
   if(!G.sim.running) return;
   G.sim.paused=!G.sim.paused;
-  addLog(G.sim.paused?'Duraklat.':'Devam.','info');
+  addLog(G.sim.paused?'Duraklatıldı.':'Devam.','info');
   if(!G.sim.paused){G.sim.lastTs=performance.now();requestAnimationFrame(gameLoop);}
 }
 function resetMatch(full=false){
@@ -500,84 +545,131 @@ function resetSim(){
   const s=G.sim;
   s.minute=0; s.score={home:0,away:0}; s.xg={home:0,away:0}; s.shots={home:0,away:0};
   s.possFrames={home:0,away:0};
-  s.accum=0; s.minuteAccum=0; s.counterTimer=0; s.interchangeCd=0;
-  s.tackleCd.clear(); s.eventCd.clear();
-  s.ball={x:CW*.28,y:CH/2,vx:0,vy:0,friction:.91,carrier:null,phase:'loose',lastKicker:null};
-  s.home=[]; s.away=[];
-  initPlayers();
-  assignKickoff('home');
+  s.accum=0; s.minuteAccum=0; s.freezeT=0;
+  s.counter={home:0,away:0};
+  s.ball=makeBall();
+  initAgents();
+  kickoff('home');
   updateMatchStats();
   renderLineups();
   updateScoreBar();
 }
 
-// ═══════════════════════════════════════════════════════════════════
-// OYUNCU OLUŞTURMA
-// ═══════════════════════════════════════════════════════════════════
-function initPlayers(){
-  const s=G.sim;
-  const homeSlots=FORMATIONS[G.formation];
-  const homeLineup=getHomeLineup();
-  const awayLineup=G.opponent.lineup;
-
-  s.home=homeSlots.map((sl,i)=>{
-    const px=sl.xp*CW*0.84+20, py=sl.yp*CH;
-    return makeDynPlayer(sl.role,sl.id,px,py,homeLineup[i].player,'home');
-  });
-  s.away=homeSlots.map((sl,i)=>{
-    const px=CW-(sl.xp*CW*0.84+20), py=sl.yp*CH;
-    return makeDynPlayer(sl.role,'A'+sl.id,px,py,awayLineup[i].player,'away');
-  });
-}
-
-function makeDynPlayer(role,slotId,sx,sy,playerRef,team){
+function makeBall(){
   return {
-    role, slotId, playerRef, team,
-    x:sx, y:sy, vx:0, vy:0,
-    tx:sx, ty:sy,
-    fx:sx, fy:sy,
-    rx:sx, ry:sy,     // render konum (lerp)
-    stamina:100,
-    hasBall:false,
-    // AI beyin durumu
-    brain:{
-      state:'position',      // position|chase|support|mark|press|carry|gk_ready|runner
-      targetTTL:0,
-      actionCd:0,            // bu oyuncunun olay bekleme süresi
-      lastDecision:null,     // son karar tipi
-      scanResult:null,       // son bakış sonucu
-      panicMode:false,
-    },
+    x:CW/2,y:CH/2, vx:0,vy:0, friction:.93,
+    owner:null,               // taşıyan ajan
+    phase:'loose',            // carried | pass | shot | loose
+    receiver:null,            // pasın hedef oyuncusu
+    lastKicker:null, noPickupT:0,
+    shot:null,                // {outcome:'goal'|'save'|'miss', shooter, team}
   };
 }
 
-// ── Kickoff ────────────────────────────────────────────────────────
-function assignKickoff(team){
+// ── Ajan oluşturma — etkin statlar burada hesaplanır ──────────────
+function initAgents(){
   const s=G.sim;
-  const arr=team==='home'?s.home:s.away;
-  const order=['AM','DM','ST','WG','FB','CB'];
-  const gk=arr.find(p=>p.role==='GK');
-  const carrier=arr.filter(p=>p.role!=='GK'&&p.playerRef)
-    .sort((a,b)=>order.indexOf(a.role)-order.indexOf(b.role))[0];
-  const kx=team==='home'?CW*.28:CW*.72, ky=CH/2;
-  s.ball.x=kx; s.ball.y=ky; s.ball.vx=0; s.ball.vy=0;
-  s.ball.carrier=null; s.ball.phase='loose'; s.ball.lastKicker=null;
-  if(carrier){ carrier.x=kx; carrier.y=ky; carrier.rx=kx; carrier.ry=ky; pickUp(carrier); }
-  // GK'yı pozisyona gönder
-  if(gk){ gk.tx=gk.fx; gk.ty=gk.fy; }
+  const slots=FORMATIONS[G.formation];
+  const homeLineup=getHomeLineup();
+  s.home=slots.map((sl,i)=>{
+    const px=sl.xp*CW*0.84+20, py=sl.yp*CH;
+    return makeAgent(sl.role,sl.id,px,py,homeLineup[i].player,'home',TACTICS[G.tactic]);
+  });
+  s.away=slots.map((sl,i)=>{
+    const px=CW-(sl.xp*CW*0.84+20), py=sl.yp*CH;
+    return makeAgent(sl.role,'A'+sl.id,px,py,G.opponent.lineup[i].player,'away',TACTICS[G.opponent.tactic]);
+  });
 }
 
-function pickUp(p){
-  if(!p||!p.playerRef) return;
-  dropBall();
-  G.sim.ball.carrier=p; G.sim.ball.phase='carried';
-  p.hasBall=true;
-  G.sim.possFrames[p.team]++;
+function makeAgent(role,slotId,sx,sy,ref,team,tac){
+  const compat=roleCompat(ref.pref,role);
+  // Pozisyon uyumsuzluğu etkin statları düşürür (uyum 1.0 → tam stat)
+  const m=.72+.28*compat;
+  const eff={
+    attack:  ref.attack*m,  defense: ref.defense*m,
+    speed:   ref.speed*(.85+.15*compat),   // hız daha az etkilenir
+    physical:ref.physical,  passing: ref.passing*m,
+    gk:      ref.gk*(role==='GK'?1:.5),
+  };
+  const a={
+    role, slotId, team, ref, compat,
+    dir: team==='home'?1:-1,
+    x:sx,y:sy, vx:0,vy:0, rx:sx,ry:sy,
+    tx:sx,ty:sy,
+    hx:sx,hy:sy,        // taktik çapa (anchor)
+    eff,
+    // türetilmiş yetenekler
+    pace: 105+eff.speed*1.35,
+    control: eff.passing*.45+eff.attack*.30+eff.speed*.25,
+    vision:  eff.passing*.70+eff.attack*.30,
+    dribble: eff.speed*.45+eff.attack*.35+eff.passing*.20,
+    defendPow: eff.defense*.60+eff.physical*.40,
+    stamina:100,
+    state:'idle',
+    thinkCd:rand(0,.3), decideCd:0,
+    run:null, runCd:rand(1,4),
+    stunT:0, burstT:0, tackleCd:0, shieldT:0, dribbleCd:0,
+    markTarget:null, pressing:false,
+  };
+  applyTacticToAgent(a,tac);
+  return a;
 }
-function dropBall(){
-  const prev=G.sim.ball.carrier;
-  if(prev){ prev.hasBall=false; G.sim.ball.lastKicker=prev; }
-  G.sim.ball.carrier=null; G.sim.ball.phase='loose';
+
+// Taktik imza statı — oyuncu taktiğe yatkınsa ilgili eylemleri daha iyi yapar
+function applyTacticToAgent(a,tac){
+  const aff=(a.ref[tac.key]||50)/100;
+  a.tacBonus=.86+.28*aff;        // 0.86 – 1.14
+  a.tac=tac;
+}
+
+function teamOf(a){ return a.team==='home'?G.sim.home:G.sim.away; }
+function oppOf(a){ return a.team==='home'?G.sim.away:G.sim.home; }
+function tacticOf(team){ return team==='home'?TACTICS[G.tactic]:TACTICS[G.opponent.tactic]; }
+function goalXFor(team){ return team==='home'?CW-6:6; }      // hücum edilen kale
+function ownGoalX(team){ return team==='home'?6:CW-6; }
+
+// ── Kickoff ────────────────────────────────────────────────────────
+function kickoff(team){
+  const s=G.sim;
+  // Herkes başlangıç dizilişine
+  const slots=FORMATIONS[G.formation];
+  s.home.forEach((p,i)=>{ p.x=slots[i].xp*CW*0.84+20; p.y=slots[i].yp*CH; p.rx=p.x; p.ry=p.y; resetAgentState(p); });
+  s.away.forEach((p,i)=>{ p.x=CW-(slots[i].xp*CW*0.84+20); p.y=slots[i].yp*CH; p.rx=p.x; p.ry=p.y; resetAgentState(p); });
+  const arr=team==='home'?s.home:s.away;
+  const order=['AM','DM','ST','WG','FB','CB'];
+  const starter=arr.filter(p=>p.role!=='GK')
+    .sort((a,b)=>order.indexOf(a.role)-order.indexOf(b.role))[0];
+  const b=s.ball;
+  b.x=CW/2; b.y=CH/2; b.vx=0; b.vy=0; b.phase='loose'; b.owner=null; b.receiver=null; b.lastKicker=null; b.shot=null;
+  if(starter){ starter.x=CW/2-starter.dir*14; starter.y=CH/2; starter.rx=starter.x; starter.ry=starter.y; gainPossession(starter); }
+}
+function resetAgentState(p){
+  p.vx=0;p.vy=0;p.tx=p.x;p.ty=p.y;
+  p.state='idle';p.run=null;p.stunT=0;p.burstT=0;p.shieldT=0;p.dribbleCd=0;
+  p.decideCd=rand(.1,.4);p.thinkCd=rand(0,.3);
+  p.markTarget=null;p.pressing=false;
+}
+
+function gainPossession(p){
+  const b=G.sim.ball;
+  const prevTeam=b.owner?.team ?? b.lastKicker?.team ?? null;
+  b.owner=p; b.phase='carried'; b.receiver=null; b.shot=null;
+  b.x=p.x; b.y=p.y; b.vx=0; b.vy=0;
+  p.decideCd=rand(.15,.35);
+  // Top kazanımı → kontra tetiklenir mi?
+  if(prevTeam && prevTeam!==p.team){
+    const tac=tacticOf(p.team);
+    if(tac.counterTrig>.5){
+      G.sim.counter[p.team]=2.8;
+      const prog=p.team==='home'?p.x/CW:(CW-p.x)/CW;
+      if(prog<.4 && tac.counterTrig>.75) addLog('Kontra fırsatı!','info');
+    }
+  }
+}
+function releaseBall(){
+  const b=G.sim.ball;
+  if(b.owner){ b.lastKicker=b.owner; b.noPickupT=.35; }
+  b.owner=null; b.receiver=null;
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -596,7 +688,6 @@ function gameLoop(ts){
     if(G.sim.minute>=G.sim.maxMin){endMatch();return;}
     opponentAdapt();
   }
-  // Render lerp
   for(const p of [...G.sim.home,...G.sim.away]){ p.rx=lerp(p.rx,p.x,.38); p.ry=lerp(p.ry,p.y,.38); }
   drawFrame();
   updateMatchStats();
@@ -616,883 +707,809 @@ function endMatch(){
 // ═══════════════════════════════════════════════════════════════════
 function logicTick(dt){
   const s=G.sim;
-  const homeTac=TACTICS[G.tactic], awayTac=TACTICS[G.opponent.tactic];
+  if(s.freezeT>0){ s.freezeT-=dt; return; }
 
-  // Soğuma azalt
-  s.tackleCd.forEach((v,k)=>{ const nv=v-dt; nv<=0?s.tackleCd.delete(k):s.tackleCd.set(k,nv); });
-  s.eventCd.forEach ((v,k)=>{ const nv=v-dt; nv<=0?s.eventCd.delete(k):s.eventCd.set(k,nv); });
-  if(s.interchangeCd>0) s.interchangeCd-=dt; else { doInterchange(); s.interchangeCd=rand(7,13); }
-  if(s.counterTimer>0) s.counterTimer-=dt;
+  for(const t of ['home','away']) if(s.counter[t]>0) s.counter[t]-=dt;
 
-  // 1. Taktik çapa güncelle
-  updateAnchors(s.home, homeTac, 'home');
-  updateAnchors(s.away, awayTac, 'away');
+  // Savunma görev ataması (takım seviyesi)
+  const owner=s.ball.owner;
+  if(owner){
+    assignDefense(owner.team==='home'?s.away:s.home, owner);
+  }
 
-  // 2. AI beyin — her oyuncu düşünür
-  for(const p of s.home) thinkPlayer(p, homeTac, awayTac);
-  for(const p of s.away) thinkPlayer(p, awayTac, homeTac);
+  updateAnchors(s.home,'home');
+  updateAnchors(s.away,'away');
 
-  // 3. Ayrışma
+  // Bireysel düşünme
+  for(const p of [...s.home,...s.away]){
+    if(p.stunT>0){ p.stunT-=dt; p.state='stun'; continue; }
+    if(p.burstT>0) p.burstT-=dt;
+    if(p.tackleCd>0) p.tackleCd-=dt;
+    if(p.dribbleCd>0) p.dribbleCd-=dt;
+    if(p.runCd>0) p.runCd-=dt;
+    if(p.run){ p.run.ttl-=dt; if(p.run.ttl<=0) p.run=null; }
+    if(s.ball.owner===p){
+      p.decideCd-=dt;
+      if(p.role==='GK') thinkGK(p,oppOf(p));
+      else thinkCarrier(p,dt);
+    } else {
+      p.thinkCd-=dt;
+      if(p.thinkCd<=0){ thinkOffBall(p); p.thinkCd=rand(.25,.45); }
+    }
+  }
+
   separatePlayers([...s.home,...s.away]);
-
-  // 4. Hareket (fizik)
-  for(const p of [...s.home,...s.away]) movePlayer(p,dt);
-
-  // 5. Top fiziği
-  updateBallPhysics(dt);
-
-  // 6. Top kapma
-  checkPickup();
-
-  // 7. Stamina
-  staminaTick(dt,homeTac,awayTac);
+  for(const p of [...s.home,...s.away]) moveAgent(p,dt);
+  updateBall(dt);
+  staminaTick(dt);
 }
 
 // ═══════════════════════════════════════════════════════════════════
-//  ██████  ████████ OYUNCU BEYNİ ████████ ██████
-//  Her rol farklı düşünür: scan → evaluate → decide → execute
+//  TAŞIYICI AI — tara, puanla, karar ver
 // ═══════════════════════════════════════════════════════════════════
-function thinkPlayer(p, myTac, oppTac){
+function thinkCarrier(p,dt){
   const s=G.sim;
-  const b=s.ball;
-  const isHome=p.team==='home';
-  const myArr=isHome?s.home:s.away;
-  const oppArr=isHome?s.away:s.home;
-  const br=p.brain;
+  const mates=teamOf(p), opps=oppOf(p);
+  const tac=p.tac;
 
-  br.targetTTL-=1/s.logicHz;
-  if(br.actionCd>0){ br.actionCd-=1/s.logicHz; }
+  // Baskı analizi — her tik (kaçış refleksi için)
+  const presser=nearestOpp(p,opps);
+  const pressure=presser?dist(p.x,p.y,presser.x,presser.y):999;
 
-  // Özel rol: Kaleci
-  if(p.role==='GK'){ thinkGK(p,myTac,oppTac,myArr,oppArr,isHome); return; }
-
-  // ── DURUM MAKİNESİ ──────────────────────────────────
-  // Ben topu taşıyorum
-  if(b.carrier===p){
-    thinkCarrier(p,myTac,oppTac,myArr,oppArr,isHome);
+  if(p.decideCd>0){
+    // Karar arası: sürükleme hedefine devam, çok sıkışırsa erken karar
+    if(pressure<22) p.decideCd=Math.min(p.decideCd,.05);
     return;
   }
 
-  // Rakip topta
-  if(b.carrier && oppArr.includes(b.carrier)){
-    thinkDefender(p,myTac,oppTac,myArr,oppArr,isHome,b.carrier);
-    return;
-  }
-
-  // Takımım topta
-  if(b.carrier && myArr.includes(b.carrier)){
-    thinkOffSupport(p,myTac,myArr,oppArr,isHome,b.carrier);
-    return;
-  }
-
-  // Top serbest
-  thinkLooseBall(p,myArr,oppArr,isHome);
-}
-
-// ──────────────────────────────────────────────────────
-// 🧠 TAŞIYICI BEYNİ — Etrafı tara, karar ver
-// ──────────────────────────────────────────────────────
-function thinkCarrier(p, myTac, oppTac, myArr, oppArr, isHome){
-  const s=G.sim;
-  const br=p.brain;
-  if(br.actionCd>0){ carryMove(p,isHome); return; }
-
-  // ── SAHAYA BAKIŞ (SCAN) ──────────────────────────────
-  const scan=scanField(p, myArr, oppArr, isHome);
-  br.scanResult=scan;
-
-  // ── BASKI DEĞERLENDİRME ──────────────────────────────
-  const pressure=scan.nearestOppDist;
-  const underPressure=pressure<30;
-  const highPressure=pressure<20;
-
-  // ── ROL BAZLI KARAR AĞACI ───────────────────────────
-  let decision;
-
-  if(p.role==='ST'){
-    // Forvet: şut öncelikli, risk sever
-    decision=brainST(p,scan,myTac,oppTac,isHome,underPressure,highPressure);
-  } else if(p.role==='WG'){
-    // Kanat: bireysel, hız, orta
-    decision=brainWG(p,scan,myTac,oppTac,isHome,underPressure,highPressure);
-  } else if(p.role==='AM'){
-    // Ofansif Orta: yaratıcı pas, şut
-    decision=brainAM(p,scan,myTac,oppTac,isHome,underPressure,highPressure);
-  } else if(p.role==='DM'){
-    // Ön Libero: güvenli pas, alan koru
-    decision=brainDM(p,scan,myTac,oppTac,isHome,underPressure,highPressure);
-  } else {
-    // CB/FB: basit, güvenli
-    decision=brainDefPlayer(p,scan,myTac,oppTac,isHome,underPressure,highPressure);
-  }
-
-  br.lastDecision=decision;
-  br.actionCd=rand(0.35,0.65);
-
-  executeDecision(p,decision,scan,myTac,oppTac,myArr,oppArr,isHome);
-}
-
-// ── SAHA TARAMA ───────────────────────────────────────
-function scanField(p, myArr, oppArr, isHome){
-  const s=G.sim;
-  const b=s.ball;
-  const goalX=isHome?CW-GOAL_DEPTH:GOAL_DEPTH;
-  const myGoalX=isHome?GOAL_DEPTH:CW-GOAL_DEPTH;
-  const dir=isHome?1:-1;
-
-  // Rakip oyuncular
-  const opps=oppArr.filter(q=>q.playerRef);
-  const nearestOpp=opps.sort((a,b2)=>dist(p.x,p.y,a.x,a.y)-dist(p.x,p.y,b2.x,b2.y))[0];
-
-  // Pas seçeneklerini değerlendir
-  const passOptions=evaluatePassOptions(p,myArr,oppArr,isHome,goalX,dir);
-
-  // Şut değerlendir
-  const shotEval=evaluateShot(p,oppArr,isHome,goalX);
-
-  // İlerleme (0..1)
-  const progress=isHome?p.x/CW:(CW-p.x)/CW;
-
-  // GK konumu
-  const oppGK=oppArr.find(q=>q.role==='GK');
-
-  return {
-    nearestOppDist: nearestOpp?dist(p.x,p.y,nearestOpp.x,nearestOpp.y):999,
-    nearestOpp,
-    passOptions,
-    shotEval,
-    progress,
-    oppGK,
-    goalX, myGoalX, dir,
-  };
-}
-
-// ── PAS SEÇENEKLERİNİ PUANLA ──────────────────────────
-function evaluatePassOptions(carrier, myArr, oppArr, isHome, goalX, dir){
+  // ── SAHAYA BAKIŞ ──
+  // Vizyon düşükse en iyi seçeneği görememe ihtimali (scan kalitesi)
   const options=[];
-  const cands=myArr.filter(p=>p!==carrier&&p.playerRef&&p.role!=='GK');
+  const progress=p.team==='home'?p.x/CW:(CW-p.x)/CW;
+  const goalX=goalXFor(p.team), goalY=CH/2;
+  const counter=s.counter[p.team]>0;
 
-  for(const target of cands){
-    const d=dist(carrier.x,carrier.y,target.x,target.y);
-    if(d<15) continue; // Çok yakın
+  // 1) ŞUT
+  const shot=evalShot(p,opps,goalX,goalY,pressure);
+  if(shot) options.push(shot);
 
-    // Pas çizgisi üzerinde rakip var mı?
-    const lineClear=!oppArr.some(o=>o.playerRef&&ptLineDist(o.x,o.y,carrier.x,carrier.y,target.x,target.y)<18);
+  // 2) PASLAR (normal + ara pas / koşuya ölçülü pas)
+  for(const opt of evalPasses(p,mates,opps,progress,counter)) options.push(opt);
 
-    // Hedef ne kadar açık?
-    const targetPressure=oppArr.filter(o=>o.playerRef&&dist(o.x,o.y,target.x,target.y)<35).length;
+  // 3) ÇALIM — yolum kapalıysa ve yakın zamanda denemediysem
+  if(presser && pressure<42 && p.dribbleCd<=0
+     && (presser.x-p.x)*p.dir>-14){          // rakip önümde (kale tarafında)
+    const drb=evalDribble(p,presser,progress,tac);
+    if(drb) options.push(drb);
+  }
+
+  // 4) TOP SÜR — boş alana taşı
+  options.push(evalCarry(p,opps,goalX,pressure,tac));
+
+  // 5) ORTA — kanattan ceza sahasına
+  const wide=Math.abs(p.y-CH/2)>CH*.26;
+  if(wide && progress>.60){
+    const cross=evalCross(p,mates,opps,goalX,tac);
+    if(cross) options.push(cross);
+  }
+
+  // 6) TOPU KORU / UZAKLAŞTIR
+  if(pressure<40){
+    options.push({type:'hold', utility:6+p.eff.physical*.06});
+  }
+  if(progress<.28 && pressure<30){
+    options.push({type:'clear', utility:10+(30-pressure)*.8*(tac.defDepth)});
+  }
+
+  // ── VİZYONA GÖRE SEÇENEK ELEME ──
+  // Zayıf vizyonlu oyuncu en iyi seçeneği göremeyebilir
+  options.sort((a,b)=>b.utility-a.utility);
+  const seeN=clamp(2+Math.floor(p.vision/22),2,6);
+  const seen=options.slice(0,seeN);
+  // Gürültü: kompozür (pas+taktik uyum) yüksekse daha isabetli seçer
+  const noise=(1-clamp(p.eff.passing/130,.3,.75));
+  for(const o of seen) o.utility+=randn()*8*noise;
+  seen.sort((a,b)=>b.utility-a.utility);
+  const pick=seen[0];
+
+  p.decideCd=clamp(.5-p.vision*.002,.22,.5)/tac.tempo;
+  executeAction(p,pick,opps,mates);
+}
+
+function nearestOpp(p,opps){
+  let best=null,bd=1e9;
+  for(const o of opps){ if(o.role==='GK') continue; const d=dist(p.x,p.y,o.x,o.y); if(d<bd){bd=d;best=o;} }
+  return best;
+}
+
+// ── ŞUT DEĞERLENDİRME ────────────────────────────────────────────
+function evalShot(p,opps,goalX,goalY,pressure){
+  const d=dist(p.x,p.y,goalX,goalY);
+  if(d>320) return null;
+  const progress=p.team==='home'?p.x/CW:(CW-p.x)/CW;
+  if(progress<.48) return null;
+
+  const aF=clamp(1-Math.abs(Math.atan2(p.y-goalY, Math.abs(goalX-p.x)))/1.35,.10,1);
+  const distFactor=clamp(1-d/300,.05,1);
+  const blockers=opps.filter(o=>o.role!=='GK'&&ptLineDist(o.x,o.y,p.x,p.y,goalX,goalY)<20).length;
+  const gk=opps.find(o=>o.role==='GK');
+  const gkQ=gk?clamp(gk.eff.gk/100,.3,1):.5;
+
+  let xg=.05+distFactor*.34+aF*.24+(p.eff.attack/100)*.14;
+  xg*=Math.pow(.66,blockers);
+  xg*=(1-gkQ*.45);
+  if(pressure<25) xg*=.85;
+  xg=clamp(xg,.02,.7);
+
+  const roleBias={ST:1.3,WG:1.05,AM:1.05,DM:.7,FB:.55,CB:.5,GK:.3}[p.role]??1;
+  const utility=xg*185*roleBias*(.85+p.tac.risk*.4);
+  return {type:'shot',utility,xg,blockers,gk,goalX,goalY};
+}
+
+// ── PAS DEĞERLENDİRME ────────────────────────────────────────────
+function evalPasses(p,mates,opps,myProgress,counter){
+  const out=[];
+  const tac=p.tac;
+  for(const m of mates){
+    if(m===p) continue;
+    // Hedef nokta: koşudaki oyuncuya koşusunun önü, diğerine ayağı
+    const lead=m.run?{x:m.run.tx,y:m.run.ty}:leadPoint(m);
+    const isThrough=!!m.run;
+    const d=dist(p.x,p.y,lead.x,lead.y);
+    if(d<26||d>440) continue;
+    if(m.role==='GK'&&myProgress>.35) continue;   // kaleciye sadece geri oynanır
+
+    // Pas hattı analizi
+    let laneRisk=0;
+    for(const o of opps){
+      const pld=ptLineDist(o.x,o.y,p.x,p.y,lead.x,lead.y);
+      if(pld<16) laneRisk+=1;
+      else if(pld<30) laneRisk+=.35;
+    }
+    // Alıcı üstündeki baskı
+    const recvPress=opps.filter(o=>o.role!=='GK'&&dist(o.x,o.y,lead.x,lead.y)<45).length;
 
     // İlerleme kazancı
-    const currentProgress=isHome?carrier.x/CW:(CW-carrier.x)/CW;
-    const targetProgress=isHome?target.x/CW:(CW-target.x)/CW;
-    const progressGain=targetProgress-currentProgress;
+    const mProg=p.team==='home'?lead.x/CW:(CW-lead.x)/CW;
+    const gain=mProg-myProgress;
 
-    // Gol açısına yakınlık
-    const goalAngle=Math.atan2(CH/2-target.y, goalX-target.x);
-    const goalDist=dist(target.x,target.y,goalX,CH/2);
+    // Başarı tahmini — pas statı + mesafe + hat riski
+    const skill=p.eff.passing/100;
+    let prob=clamp(.58+skill*.38-d/1000-laneRisk*.17-(isThrough?.12:0),.12,.96);
+    if(tac.signature==='pass') prob=clamp(prob*p.tacBonus,.12,.97);
+    if(tac.signature==='through'&&isThrough) prob=clamp(prob*p.tacBonus,.12,.95);
 
-    // Hedef oyuncunun kalitesi
-    const targetPassing=(target.playerRef.passing||60)/100;
-    const targetAttack=(target.playerRef.attack||60)/100;
+    // Fayda
+    let u=18;
+    u+=gain*90*(counter?1.5:1);
+    u-=laneRisk*14;
+    u-=recvPress*9;
+    u+=(m.eff.attack/100)*8;
+    u+=prob*22;
+    if(isThrough) u+=16+tac.risk*22;                 // arkaya koşuya pas değerli
+    if(gain<-.05) u-=10*(1-tac.passBias);            // geri pas — pas takımı için sorun değil
+    u*=lerp(.75,1.15,tac.passBias);
+    if(tac.wingBias>.6&&Math.abs(lead.y-CH/2)>CH*.25) u+=8;
 
-    // Toplam puan
-    let score=0;
-    if(lineClear) score+=30;        // Açık pas çizgisi büyük avantaj
-    score+=progressGain*25;          // İlerleme
-    score-=targetPressure*12;        // Baskı altındaki oyuncu cezası
-    score+=targetAttack*15;          // Kaliteli alıcı
-    score+=(1-goalDist/CW)*10;      // Kaleye yakınlık
-    score-=d>200?15:0;               // Çok uzun pas cezası
-    score+=Math.random()*5;          // Gürültü
-
-    // Pas başarı tahmini
-    const passerQuality=(carrier.playerRef?.passing||60)/100;
-    const distFactor=clamp(1-d/400,0.3,1.0);
-    const successProb=lineClear
-      ? clamp(passerQuality*distFactor*0.9,0.4,0.95)
-      : clamp(passerQuality*distFactor*0.45,0.1,0.60);
-
-    options.push({target, d, lineClear, targetPressure, progressGain, score, successProb});
+    out.push({type:isThrough?'through':'pass',utility:u,target:m,point:lead,prob,d});
   }
-
-  // Puana göre sırala
-  return options.sort((a,b)=>b.score-a.score);
+  return out;
+}
+function leadPoint(m){
+  // Hareket halindeki oyuncunun biraz önü
+  const sp=Math.hypot(m.vx,m.vy);
+  if(sp<20) return {x:m.x,y:m.y};
+  const t=.35;
+  return {x:clamp(m.x+m.vx*t,15,CW-15),y:clamp(m.y+m.vy*t,15,CH-15)};
 }
 
-// ── ŞUT DEĞERLENDİR ────────────────────────────────────
-function evaluateShot(p, oppArr, isHome, goalX){
-  const goalCX=goalX, goalY=CH/2;
-  const d=dist(p.x,p.y,goalCX,goalY);
-  const progress=isHome?p.x/CW:(CW-p.x)/CW;
-
-  // Açı hesabı
-  const angle=Math.abs(Math.atan2(p.y-CH/2, p.x-goalCX));
-  const angleFactor=clamp(1-angle/1.6,0.1,1.0);
-
-  // Mesafe faktörü — volta sahası küçük, max 250px
-  const distFactor=clamp(1-d/280,0.05,1.0);
-
-  // Savunmacı bloğu
-  const blockersInLine=oppArr.filter(o=>o.playerRef&&ptLineDist(o.x,o.y,p.x,p.y,goalCX,goalY)<26).length;
-  const blockRisk=clamp(blockersInLine*0.25,0,0.8);
-
-  // GK kalitesi
-  const oppGK=oppArr.find(o=>o.role==='GK');
-  const gkStrength=oppGK?((oppGK.playerRef?.gk||70)/100):0.7;
-
-  // xG (beklenen gol)
-  const atk=(p.playerRef?.attack||60)/100;
-  let xg=0.06+distFactor*0.38+angleFactor*0.28+atk*0.12;
-  xg*=(1-blockRisk);
-  xg*=(1-gkStrength*0.55);
-  xg=clamp(xg+randn()*0.02,0.03,0.75);
-
-  // Şut puanı (karar verirken kullanılır)
-  const shotScore=progress>0.55?(xg*100-blockersInLine*15):0;
-
-  return {xg, d, angleFactor, distFactor, blockRisk, gkStrength, shotScore, canShoot:progress>0.45};
+// ── ÇALIM DEĞERLENDİRME ──────────────────────────────────────────
+function evalDribble(p,defender,progress,tac){
+  const prob=dribbleProb(p,defender,tac);
+  let u=5+prob*36;
+  u+=({WG:12,ST:6,AM:6,DM:-4,FB:-8,CB:-12,GK:-30}[p.role]??0);
+  u+=tac.risk*18;
+  u+=progress>.5?8:-4;          // hücum sahasında çalım daha değerli
+  return {type:'dribble',utility:u,defender,prob};
+}
+function dribbleProb(p,defender,tac){
+  let prob=.32+(p.dribble-defender.defendPow)*.0055+tac.risk*.06;
+  if(defender.stunT>0) prob+=.25;
+  return clamp(prob,.08,.85);
 }
 
-// ══════════════════════════════════════════
-// ROL BAZLI KARAR FONKSIYONLARI
-// ══════════════════════════════════════════
-
-// 🔴 ST BEYNİ — Şut makinesi, boşa kaçış, fiziksel baskı
-function brainST(p, scan, myTac, oppTac, isHome, underPressure, highPressure){
-  const {shotEval,passOptions,progress}=scan;
-
-  // Önce şut düşün — ileri bölgedeyse
-  if(shotEval.canShoot && !highPressure){
-    const shotDesire=0.30+shotEval.xg*0.5+progress*0.20+myTac.riskFactor*0.15;
-    if(Math.random()<shotDesire) return {type:'shot'};
+// ── TOP SÜRME DEĞERLENDİRME ──────────────────────────────────────
+function evalCarry(p,opps,goalX,pressure,tac){
+  // Önümdeki alan ne kadar boş?
+  const dir=p.dir;
+  let space=999;
+  for(const o of opps){
+    if(o.role==='GK') continue;
+    const dx=(o.x-p.x)*dir;
+    if(dx>0&&dx<130&&Math.abs(o.y-p.y)<60) space=Math.min(space,dx);
   }
-
-  // Baskı altında hızlı pas
-  if(highPressure && passOptions.length){
-    const safe=passOptions.find(o=>o.lineClear&&o.targetPressure===0);
-    if(safe) return {type:'pass',target:safe.target,successProb:safe.successProb};
-  }
-
-  // İyi bir pas varsa
-  if(passOptions.length){
-    const best=passOptions[0];
-    const passDesire=0.30+myTac.passBias*0.30+(underPressure?0.20:0);
-    if(Math.random()<passDesire && best.score>10)
-      return {type:'pass',target:best.target,successProb:best.successProb};
-  }
-
-  // Yine şut
-  if(shotEval.canShoot) return {type:'shot'};
-
-  // Taşı
-  return {type:'carry'};
+  let u=14+clamp(space,0,130)*.14;
+  u-=pressure<30?12:0;
+  u+=(p.eff.speed/100)*10;
+  if(tac.wingBias>.6&&Math.abs(p.y-CH/2)>CH*.22) u+=6;
+  return {type:'carry',utility:u,space};
 }
 
-// 🟡 WG BEYNİ — Hız, bireysel, orta, açıl
-function brainWG(p, scan, myTac, oppTac, isHome, underPressure, highPressure){
-  const {shotEval,passOptions,progress}=scan;
-  const dir=isHome?1:-1;
-
-  // Kanatta ilerliyorsa orta
-  const onWing=Math.abs(p.y-CH/2)>CH*0.25;
-  if(onWing && progress>0.65 && !highPressure){
-    const crossDesire=myTac.wingBias*0.50;
-    if(Math.random()<crossDesire) return {type:'cross'};
-  }
-
-  // Şut açısı iyiyse
-  if(shotEval.canShoot && shotEval.angleFactor>0.45 && !highPressure){
-    if(Math.random()<0.25+shotEval.xg*0.35) return {type:'shot'};
-  }
-
-  // Baskı altında pas
-  if(underPressure && passOptions.length){
-    const safe=passOptions.find(o=>o.lineClear);
-    if(safe) return {type:'pass',target:safe.target,successProb:safe.successProb};
-  }
-
-  // İlerleme varsa taşı
-  if(!underPressure && progress<0.70) return {type:'carry'};
-
-  // Pas
-  if(passOptions.length) return {type:'pass',target:passOptions[0].target,successProb:passOptions[0].successProb};
-
-  return {type:'carry'};
+// ── ORTA DEĞERLENDİRME ───────────────────────────────────────────
+function evalCross(p,mates,opps,goalX,tac){
+  const targets=mates.filter(m=>m!==p&&['ST','AM','WG'].includes(m.role)
+    &&Math.abs(m.x-goalX)<CW*.3);
+  if(!targets.length) return null;
+  const boxOpps=opps.filter(o=>o.role!=='GK'&&Math.abs(o.x-goalX)<CW*.22).length;
+  let u=16+targets.length*8-boxOpps*5;
+  u*=lerp(.7,1.35,tac.wingBias);
+  if(tac.signature==='cross') u*=p.tacBonus;
+  return {type:'cross',utility:u,targets};
 }
 
-// 🟢 AM BEYNİ — Yaratıcı, ara pas, alan görüşü
-function brainAM(p, scan, myTac, oppTac, isHome, underPressure, highPressure){
-  const {shotEval,passOptions,progress}=scan;
-
-  // İyi bir gizli pas var mı? (ilerleme kazancı yüksek + açık)
-  const throughPass=passOptions.find(o=>o.lineClear&&o.progressGain>0.18&&o.targetPressure===0);
-  if(throughPass && !highPressure && Math.random()<0.35)
-    return {type:'through',target:throughPass.target,successProb:throughPass.successProb};
-
-  // Şut
-  if(shotEval.canShoot && !highPressure && Math.random()<0.22+shotEval.xg*0.4)
-    return {type:'shot'};
-
-  // Baskı altında hemen pas
-  if(highPressure && passOptions.length){
-    const safe=passOptions.find(o=>o.lineClear)||passOptions[0];
-    return {type:'pass',target:safe.target,successProb:safe.successProb};
+// ═══════════════════════════════════════════════════════════════════
+// EYLEM UYGULAMA
+// ═══════════════════════════════════════════════════════════════════
+function executeAction(p,act,opps,mates){
+  switch(act.type){
+    case 'shot':    doShot(p,act,opps); break;
+    case 'pass':
+    case 'through': doPass(p,act); break;
+    case 'dribble': doDribble(p,act); break;
+    case 'carry':   doCarry(p,act,opps); break;
+    case 'cross':   doCross(p,act); break;
+    case 'hold':    doHold(p,opps); break;
+    case 'clear':   doClear(p); break;
   }
-
-  // Tiki taka: kısa pas döngüsü
-  if(myTac.passBias>0.7 && passOptions.length){
-    const short=passOptions.filter(o=>o.d<120&&o.lineClear);
-    if(short.length) return {type:'pass',target:short[0].target,successProb:short[0].successProb};
-  }
-
-  // Genel pas
-  if(passOptions.length && Math.random()<myTac.passBias*0.7)
-    return {type:'pass',target:passOptions[0].target,successProb:passOptions[0].successProb};
-
-  return {type:'carry'};
 }
 
-// 🔵 DM BEYNİ — Güvenli pas, alan kapat
-function brainDM(p, scan, myTac, oppTac, isHome, underPressure, highPressure){
-  const {passOptions,progress}=scan;
-
-  // DM asla riske girmez — önce güvenli pas ara
-  const safePasses=passOptions.filter(o=>o.lineClear&&o.targetPressure===0);
-  if(safePasses.length)
-    return {type:'pass',target:safePasses[0].target,successProb:safePasses[0].successProb};
-
-  // Baskı altında uzun top
-  if(highPressure && passOptions.length)
-    return {type:'long',target:passOptions[0].target};
-
-  if(passOptions.length)
-    return {type:'pass',target:passOptions[0].target,successProb:passOptions[0].successProb};
-
-  // Geri pas (CB/GK'ya)
-  return {type:'backpass'};
-}
-
-// 🟤 CB/FB BEYNİ — En güvenli seçim her zaman
-function brainDefPlayer(p, scan, myTac, oppTac, isHome, underPressure, highPressure){
-  const {passOptions}=scan;
-
-  if(highPressure){
-    // Panik — hızlı çıkar
-    if(passOptions.length) return {type:'long',target:passOptions[0].target};
-    return {type:'backpass'};
-  }
-
-  const safe=passOptions.find(o=>o.lineClear&&o.targetPressure===0);
-  if(safe) return {type:'pass',target:safe.target,successProb:safe.successProb};
-  if(passOptions.length) return {type:'pass',target:passOptions[0].target,successProb:passOptions[0].successProb};
-  return {type:'backpass'};
-}
-
-// ══════════════════════════════════════════
-// 🥅 KALECİ BEYNİ
-// ══════════════════════════════════════════
-function thinkGK(p, myTac, oppTac, myArr, oppArr, isHome){
+// ŞUT — sonuç ön hesaplanır, top gerçekten kaleye gider
+function doShot(p,act,opps){
   const s=G.sim;
-  const b=s.ball;
-  const br=p.brain;
-  const goalX=isHome?GOAL_DEPTH:CW-GOAL_DEPTH;
-  const goalLineX=isHome?GOAL_DEPTH*2:CW-GOAL_DEPTH*2;
+  const {xg,gk}=act;
+  const team=p.team;
+  s.shots[team]++; s.xg[team]+=xg;
 
-  // Kaleci topu taşıyorsa — hemen dağıt
-  if(b.carrier===p){
-    br.state='carry';
-    if(br.actionCd<=0){
-      const myArr2=myArr.filter(q=>q!==p&&q.playerRef);
-      const options=evaluatePassOptions(p,myArr2,oppArr,isHome,isHome?CW:0,isHome?1:-1);
-      const safe=options.find(o=>o.lineClear&&o.targetPressure===0);
-      const target=safe?safe.target:(options.length?options[0].target:null);
-      if(target){
-        executeKeeperDistribute(p,target,isHome);
-        br.actionCd=rand(0.4,0.8);
-      }
-    }
-    return;
-  }
+  // Bloklanma — hattaki her savunmacı şansı
+  const blocked=act.blockers>0 && Math.random()<clamp(.22*act.blockers*(tacticOf(team==='home'?'away':'home').signature==='defend'?1.3:1),0,.65);
+  const name=p.ref.name.split(' ')[0];
 
-  // Top kaleciye yakınsa ve serbest — topla
-  const distToBall=dist(p.x,p.y,b.x,b.y);
-  if(b.phase!=='carried'&&distToBall<40){
-    p.tx=b.x; p.ty=b.y; br.state='gk_ready'; return;
-  }
-
-  // Rakip hücum bölgesinde — pozisyonu ayarla
-  const oppWithBall=b.carrier&&oppArr.includes(b.carrier)?b.carrier:null;
-
-  if(oppWithBall){
-    // Rakip ataktaysa — gol çizgisinde topun yönüne göre ayna
-    const ballY=b.carrier.y;
-    const saveX=goalLineX;
-    const saveY=clamp(lerp(CH/2,ballY,0.55), GOAL_TOP+10, GOAL_BOT-10);
-    p.tx=saveX; p.ty=saveY; br.state='gk_ready';
-  } else {
-    // Genel pozisyon
-    const ballY=b.y||CH/2;
-    const idleY=clamp(lerp(CH/2,ballY,0.25), GOAL_TOP+20, GOAL_BOT-20);
-    p.tx=goalLineX+( isHome?10:-10 ); p.ty=idleY;
-    br.state='position';
-  }
-}
-
-// Kaleci dağıtımı
-function executeKeeperDistribute(keeper, target, isHome){
-  const s=G.sim;
-  const d=dist(keeper.x,keeper.y,target.x,target.y);
-  addLog(`${keeper.playerRef.name.split(' ')[0]} topu dağıtıyor → ${target.playerRef.name.split(' ')[0]}`,'pass');
-  const ang=Math.atan2(target.y-keeper.y, target.x-keeper.x);
-  const spd=clamp(80+d*0.4,80,160);
-  dropBall();
-  s.ball.vx=Math.cos(ang)*spd; s.ball.vy=Math.sin(ang)*spd;
-  s.ball.phase='traveling'; s.ball.friction=.90;
-  target.brain.state='runner'; target.brain.targetTTL=1.0;
-  target.tx=target.x+Math.cos(ang)*40; target.ty=target.y+Math.sin(ang)*20;
-}
-
-// ══════════════════════════════════════════
-// KARAR UYGULAMA
-// ══════════════════════════════════════════
-function executeDecision(p, decision, scan, myTac, oppTac, myArr, oppArr, isHome){
-  const s=G.sim;
-  switch(decision.type){
-    case 'shot':    doShot(p,scan,oppTac,oppArr,isHome); break;
-    case 'pass':    doPass(p,decision,scan,myArr,oppArr,isHome); break;
-    case 'cross':   doCross(p,myArr,oppArr,isHome); break;
-    case 'through': doThrough(p,decision,scan,myArr,isHome); break;
-    case 'long':    doLong(p,decision,myArr,isHome); break;
-    case 'backpass':doBackpass(p,myArr,isHome); break;
-    case 'carry':   carryMove(p,isHome); break;
-  }
-}
-
-// ── HAREKET EDERKEN SÜRÜKLEME ──────────────────────────
-function carryMove(p, isHome){
-  const s=G.sim;
-  const dir=isHome?1:-1;
-  const spd=(p.playerRef.speed||60)/100;
-  // Öne ve biraz rastgele
-  p.tx=clamp(p.x+dir*(15+spd*12)+randn()*8, 20, CW-20);
-  p.ty=clamp(p.y+randn()*12, 20, CH-20);
-  p.brain.targetTTL=0.2+Math.random()*0.15;
-}
-
-// ══════════════════════════════════════════
-// SAVUNMA BEYNİ
-// ══════════════════════════════════════════
-function thinkDefender(p, myTac, oppTac, myArr, oppArr, isHome, carrier){
-  const s=G.sim;
-  const br=p.brain;
-  const myDist=dist(p.x,p.y,carrier.x,carrier.y);
-  const goalX=isHome?GOAL_DEPTH:CW-GOAL_DEPTH;
-
-  // CB/GK: alan savunması — uzağa gitme
-  if(p.role==='CB'||p.role==='FB'){
-    if(br.targetTTL<=0){
-      // Kapı ile taşıyıcı arasına gir
-      const mx=lerp(carrier.x,goalX,0.45)+randn()*18;
-      const my=lerp(carrier.y,CH/2,0.30)+randn()*18;
-      p.tx=clamp(mx,20,CW-20); p.ty=clamp(my,20,CH-20);
-      br.state='mark'; br.targetTTL=rand(0.3,0.5);
-    }
-    return;
-  }
-
-  // DM: press merkezi
-  if(p.role==='DM'){
-    const pressR=myTac.pressInt>0.6?160:100;
-    if(myDist<pressR && !s.tackleCd.has(p.slotId)){
-      p.tx=clamp(carrier.x+randn()*8,20,CW-20);
-      p.ty=clamp(carrier.y+randn()*8,20,CH-20);
-      br.state='press'; br.targetTTL=rand(0.1,0.15);
-      tryTackle(p,carrier);
-    } else {
-      if(br.targetTTL<=0){
-        p.tx=lerp(p.fx,carrier.x,0.35)+randn()*20;
-        p.ty=lerp(p.fy,carrier.y,0.25)+randn()*20;
-        br.state='mark'; br.targetTTL=rand(0.3,0.5);
-      }
-    }
-    return;
-  }
-
-  // AM/WG/ST: pres taktike göre
-  const pressThresh=myTac.pressInt>0.7?200:myTac.pressInt>0.4?130:80;
-  if(myDist<pressThresh && !s.tackleCd.has(p.slotId)){
-    p.tx=clamp(carrier.x+randn()*6,20,CW-20);
-    p.ty=clamp(carrier.y+randn()*6,20,CH-20);
-    br.state='press'; br.targetTTL=rand(0.1,0.2);
-    tryTackle(p,carrier);
-  } else {
-    if(br.targetTTL<=0){
-      // Pas çizgilerini kes
-      const behind=myArr.filter(q=>q!==p&&q.playerRef);
-      if(behind.length){
-        const randTarget=behind[0|Math.random()*behind.length];
-        const mx=lerp(carrier.x,randTarget.x,0.4)+randn()*16;
-        const my=lerp(carrier.y,randTarget.y,0.4)+randn()*16;
-        p.tx=clamp(mx,20,CW-20); p.ty=clamp(my,20,CH-20);
-      } else {
-        p.tx=clamp(p.fx+randn()*30,20,CW-20); p.ty=clamp(p.fy+randn()*30,20,CH-20);
-      }
-      br.state='mark'; br.targetTTL=rand(0.3,0.5);
-    }
-  }
-}
-
-// ══════════════════════════════════════════
-// DESTEK POZİSYONU (TAKIM TOPDA)
-// ══════════════════════════════════════════
-function thinkOffSupport(p, myTac, myArr, oppArr, isHome, carrier){
-  const s=G.sim;
-  const br=p.brain;
-  if(br.targetTTL>0) return;
-  const d=dist(p.x,p.y,carrier.x,carrier.y);
-  const dir=isHome?1:-1;
-  const goalX=isHome?CW:0;
-
-  // GK rahat pozisyonda beklsin
-  if(p.role==='GK'){
-    br.targetTTL=rand(0.5,1.0); return;
-  }
-
-  // İdeal destek üçgeni — carrier'ın çapraz önünde
-  if(d<180){
-    const ang=Math.atan2(p.y-carrier.y,p.x-carrier.x)+randn()*0.35;
-    const radius=60+Math.random()*50;
-    const sx=carrier.x+Math.cos(ang)*radius;
-    const sy=carrier.y+Math.sin(ang)*radius;
-    p.tx=clamp(sx,20,CW-20); p.ty=clamp(sy,20,CH-20);
-    br.state='support';
-  } else {
-    // Taktik konuma git
-    const jitter=ROLES[p.role].roam*0.35;
-    p.tx=clamp(p.fx+randn()*jitter,20,CW-20);
-    p.ty=clamp(p.fy+randn()*jitter,20,CH-20);
-    br.state='position';
-  }
-
-  // ST: boşa kaç (run behind)
-  if(p.role==='ST' && Math.random()<0.3){
-    p.tx=clamp(p.x+dir*(40+Math.random()*40),20,CW-20);
-    p.ty=clamp(p.y+randn()*30,20,CH-20);
-    br.state='runner';
-  }
-  br.targetTTL=rand(0.35,0.65);
-}
-
-// ══════════════════════════════════════════
-// SERBEST TOP
-// ══════════════════════════════════════════
-function thinkLooseBall(p, myArr, oppArr, isHome){
-  const s=G.sim;
-  const b=s.ball;
-  const br=p.brain;
-  const myDist=dist(p.x,p.y,b.x,b.y);
-
-  if(p.role==='GK'){
-    if(myDist<60){ p.tx=b.x; p.ty=b.y; br.state='gk_ready'; }
-    return;
-  }
-
-  if(myDist<120){
-    p.tx=b.x+randn()*10; p.ty=b.y+randn()*10; br.state='chase';
-  } else if(br.targetTTL<=0){
-    const jitter=ROLES[p.role].roam*0.4;
-    p.tx=clamp(p.fx+randn()*jitter,20,CW-20);
-    p.ty=clamp(p.fy+randn()*jitter,20,CH-20);
-    br.state='position'; br.targetTTL=rand(0.5,1.0);
-  }
-}
-
-// ══════════════════════════════════════════
-// MÜCADELE
-// ══════════════════════════════════════════
-function tryTackle(p, carrier){
-  const s=G.sim;
-  const d=dist(p.x,p.y,carrier.x,carrier.y);
-  if(d>26) return false;
-  if(s.tackleCd.has(p.slotId)) return false;
-
-  const defPow=(p.playerRef.defense*.45+p.playerRef.physical*.55);
-  const attPow=(carrier.playerRef?.speed*.4+carrier.playerRef?.physical*.35+carrier.playerRef?.passing*.25)||55;
-  const myTac=p.team==='home'?TACTICS[G.tactic]:TACTICS[G.opponent.tactic];
-  let prob=clamp(0.12+myTac.pressInt*.40+(defPow-attPow)*.0025,.04,.72);
-  if(myTac===TACTICS.gegen) prob=clamp(prob+.14,0,.85);
-  if(myTac===TACTICS.park)  prob=clamp(prob-.12,0,.72);
-
-  if(Math.random()<prob){
-    addLog(`${p.playerRef.name.split(' ')[0]} topu kesti!`,'tackle');
-    const ang=Math.atan2(carrier.y-p.y,carrier.x-p.x)+randn()*0.3;
-    const force=rand(40,80);
-    dropBall();
-    s.ball.vx=Math.cos(ang)*force; s.ball.vy=Math.sin(ang)*force;
-    s.ball.phase='traveling'; s.ball.friction=.90;
-    s.tackleCd.set(p.slotId,rand(1.2,2.0));
-    return true;
-  }
-  return false;
-}
-
-// ══════════════════════════════════════════
-// EYLEM FONKSİYONLARI
-// ══════════════════════════════════════════
-
-// ŞUT
-function doShot(p, scan, oppTac, oppArr, isHome){
-  const s=G.sim;
-  const {shotEval}=scan;
-  const goalCX=isHome?CW-GOAL_DEPTH:GOAL_DEPTH;
-  const goalY=CH/2+randn()*30;
-
-  if(s.eventCd.has(p.slotId)) return;
-
-  s.sim?.shots; // tetiği sil
-  s.shots[isHome?'home':'away']++;
-  s.xg[isHome?'home':'away']+=shotEval.xg;
-
-  // Blok
-  const blocked=oppArr.some(o=>o.playerRef&&o.role!=='GK'&&ptLineDist(o.x,o.y,p.x,p.y,goalCX,goalY)<22)
-    &&Math.random()<0.25+oppTac.defDepth*0.15;
   if(blocked){
-    addLog(`${p.playerRef.name.split(' ')[0]}'ın şutu bloklandı!`,'info');
-    const ang=Math.atan2(p.y-goalY,p.x-goalCX)+Math.PI+randn()*0.4;
-    dropBall(); s.ball.vx=Math.cos(ang)*80; s.ball.vy=Math.sin(ang)*80; s.ball.phase='traveling';
-    s.eventCd.set(p.slotId,rand(0.5,1.0)); return;
+    addLog(`${name} şut çekti — bloklandı!`,'info');
+    const ang=Math.atan2(p.y-act.goalY,p.x-act.goalX)+randn()*.5;
+    releaseBall();
+    s.ball.vx=Math.cos(ang)*rand(90,150); s.ball.vy=Math.sin(ang)*rand(90,150);
+    s.ball.phase='loose'; s.ball.friction=.92;
+    return;
   }
 
-  // Kaleci kurtarışı
-  const oppGK=oppArr.find(o=>o.role==='GK');
-  const gkSave=oppGK&&oppGK.playerRef?trySave(oppGK,p,shotEval,goalCX,goalY):false;
+  // İsabet: atak statı + baskı
+  const onTarget=Math.random()<clamp(.48+p.eff.attack*.004,.3,.9);
+  let outcome;
+  if(!onTarget) outcome='miss';
+  else {
+    const gkQ=gk?clamp(gk.eff.gk/100,.3,1):.5;
+    const saveProb=clamp((.76-xg*1.15)*(.5+gkQ*.58),.05,.85);
+    outcome=Math.random()<saveProb?'save':'goal';
+  }
 
-  const goal=!gkSave&&Math.random()<shotEval.xg;
-
-  addLog(`${p.playerRef.name.split(' ')[0]} şut! xG:${shotEval.xg.toFixed(2)}${goal?' ⚽ GOL!':gkSave?' — kurtarıldı!':''}`,'shot');
-
-  if(goal){
-    s.score[isHome?'home':'away']++;
-    updateScore();
-    addLog(`⚽ GOL! ${p.playerRef.name} — ${s.score.home}–${s.score.away}`,'goal');
-    showGoalAnim(p.playerRef.name);
-    dropBall(); s.ball.x=goalCX; s.ball.y=CH/2; s.ball.vx=0; s.ball.vy=0;
-    setTimeout(()=>resetAfterGoal(isHome?'away':'home'),1800);
+  // Hedef nokta
+  let ty;
+  if(outcome==='miss'){
+    ty=Math.random()<.5?GOAL_TOP-rand(15,55):GOAL_BOT+rand(15,55);
   } else {
-    const ang=Math.atan2(goalY-p.y,goalCX-p.x)+randn()*0.5;
-    dropBall(); s.ball.vx=Math.cos(ang)*120; s.ball.vy=Math.sin(ang)*120; s.ball.phase='traveling'; s.ball.friction=.87;
-    if(gkSave && oppGK){ oppGK.tx=oppGK.fx; oppGK.ty=oppGK.fy; }
+    ty=rand(GOAL_TOP+8,GOAL_BOT-8);
   }
-  s.eventCd.set(p.slotId,rand(0.6,1.2));
+  addLog(`${name} şut! (xG ${xg.toFixed(2)})`,'shot');
+  const ang=Math.atan2(ty-p.y,act.goalX-p.x);
+  releaseBall();
+  s.ball.vx=Math.cos(ang)*rand(420,520); s.ball.vy=Math.sin(ang)*rand(420,520);
+  s.ball.phase='shot'; s.ball.friction=.985;
+  s.ball.shot={outcome,shooter:p,team,gk};
+  // GK tepkisi
+  if(gk){ gk.tx=ownGoalX(gk.team)+gk.dir*8; gk.ty=clamp(ty,GOAL_TOP+6,GOAL_BOT-6); gk.state='gk_dive'; }
 }
 
-// Kaleci kurtarış dene
-function trySave(gk, shooter, shotEval, goalCX, goalY){
-  const gkRating=(gk.playerRef.gk||70)/100;
-  const d=dist(gk.x,gk.y,goalCX,goalY);
-  const gkDist=clamp(1-d/80,0.1,1.0);
-  // GK top yönüne dön
-  gk.tx=clamp(goalCX+(isHome?-10:10),20,CW-20);
-  gk.ty=clamp(goalY,GOAL_TOP,GOAL_BOT);
-  const saveProb=clamp(gkRating*0.6*gkDist+0.15,.10,.80);
-  return Math.random()<saveProb;
-}
-
-// PAS
-function doPass(p, decision, scan, myArr, oppArr, isHome){
+// PAS — açı hatası stat'a bağlı; araya girme fizikten doğal çıkar
+function doPass(p,act){
   const s=G.sim;
-  const target=decision.target;
-  if(!target||!target.playerRef) return;
-  if(s.eventCd.has(p.slotId)) return;
+  const {target,point,d}=act;
+  const skill=clamp(p.eff.passing/100*(p.tac.signature==='pass'?p.tacBonus:1),.2,1.1);
+  // Açı hatası: kötü pasör + uzun mesafe = dağılan pas
+  const err=randn()*(1.05-skill*.85)*(.10+d/1400);
+  const ang=Math.atan2(point.y-p.y,point.x-p.x)+err;
+  const spd=clamp(190+d*.85,210,470);
+  const isThrough=act.type==='through';
+  if(isThrough) addLog(`${p.ref.name.split(' ')[0]} arkaya pas → ${target.ref.name.split(' ')[0]}`,'pass');
+  releaseBall();
+  s.ball.vx=Math.cos(ang)*spd; s.ball.vy=Math.sin(ang)*spd;
+  s.ball.phase='pass'; s.ball.friction=isThrough?.955:.94;
+  s.ball.receiver=target;
+  // Alıcı topa hareketlenir
+  target.state='receive';
+  target.tx=point.x; target.ty=point.y;
+  target.thinkCd=Math.max(target.thinkCd,.3);
+}
 
-  const d=dist(p.x,p.y,target.x,target.y);
-  const successProb=decision.successProb??0.75;
-  const success=Math.random()<successProb;
+// ÇALIM — kazanırsa hız patlaması, kaybederse top savunmacıda
+function doDribble(p,act){
+  const s=G.sim;
+  const {defender,prob}=act;
+  const name=p.ref.name.split(' ')[0];
+  p.dribbleCd=2.2;
+  if(Math.random()<prob){
+    addLog(`${name} çalımla geçti! ⚡`,'tackle');
+    // Savunmacının yanından patlama
+    const side=Math.sign(p.y-defender.y)||(Math.random()<.5?1:-1);
+    p.burstT=.75;
+    p.tx=clamp(p.x+p.dir*80,15,CW-15);
+    p.ty=clamp(defender.y+side*45,15,CH-15);
+    defender.stunT=.85;
+    p.state='dribble';
+    p.decideCd=Math.max(p.decideCd,.45);
+  } else {
+    addLog(`${name} çalım denedi — ${defender.ref.name.split(' ')[0]} topu aldı`,'tackle');
+    releaseBall();
+    // Top savunmacının önüne düşer
+    s.ball.x=lerp(p.x,defender.x,.6); s.ball.y=lerp(p.y,defender.y,.6);
+    s.ball.vx=defender.dir*rand(30,60)+randn()*20; s.ball.vy=randn()*30;
+    s.ball.phase='loose'; s.ball.noPickupT=0; s.ball.lastKicker=p;
+    p.stunT=.4;
+  }
+}
 
-  if(!success){
-    // Pas başarısız — top kayıyor
-    addLog(`${p.playerRef.name.split(' ')[0]}'ın pası kayıp!`,'tackle');
-    const ang=Math.atan2(target.y-p.y,target.x-p.x)+randn()*0.6;
-    dropBall(); s.ball.vx=Math.cos(ang)*rand(40,70); s.ball.vy=Math.sin(ang)*rand(40,70);
-    s.ball.phase='traveling'; s.ball.friction=.90;
-    s.eventCd.set(p.slotId,rand(0.4,0.8)); return;
+// TOP SÜR — boş koridora yönel
+function doCarry(p,act,opps){
+  const dir=p.dir;
+  // 5 yön dene: kaleye doğru ± açılar, en boş olanı seç
+  const goalY=CH/2;
+  const baseAng=Math.atan2(goalY-p.y,goalXFor(p.team)-p.x);
+  let best=null,bestScore=-1e9;
+  for(const off of [-.7,-.35,0,.35,.7]){
+    const a=baseAng+off;
+    const tx=clamp(p.x+Math.cos(a)*90,15,CW-15);
+    const ty=clamp(p.y+Math.sin(a)*90,15,CH-15);
+    let minOpp=999;
+    for(const o of opps){ if(o.role!=='GK') minOpp=Math.min(minOpp,ptLineDist(o.x,o.y,p.x,p.y,tx,ty)); }
+    const prog=(tx-p.x)*dir;
+    const score=Math.min(minOpp,80)+prog*.5;
+    if(score>bestScore){bestScore=score;best={tx,ty};}
+  }
+  p.tx=best.tx; p.ty=best.ty; p.state='carry';
+}
+
+// ORTA — ceza sahasına uçur, ST/AM oraya koşar
+function doCross(p,act){
+  const s=G.sim;
+  const goalX=goalXFor(p.team);
+  const t=act.targets.sort((a,b)=>dist(a.x,a.y,goalX,CH/2)-dist(b.x,b.y,goalX,CH/2))[0];
+  const lx=goalX-p.dir*rand(45,90);
+  const ly=CH/2+randn()*45;
+  addLog(`${p.ref.name.split(' ')[0]} ortaya açtı!`,'pass');
+  const skill=clamp(p.eff.passing/100*(p.tac.signature==='cross'?p.tacBonus:1),.2,1.1);
+  const err=randn()*(1-skill*.7)*.22;
+  const ang=Math.atan2(ly-p.y,lx-p.x)+err;
+  const d=dist(p.x,p.y,lx,ly);
+  releaseBall();
+  s.ball.vx=Math.cos(ang)*(240+d*.5); s.ball.vy=Math.sin(ang)*(240+d*.5);
+  s.ball.phase='pass'; s.ball.friction=.95; s.ball.receiver=t;
+  t.state='receive'; t.tx=lx; t.ty=ly; t.run={tx:lx,ty:ly,ttl:1.4};
+}
+
+// TOPU KORU — presçiden uzağa döner, destek bekler
+function doHold(p,opps){
+  const o=nearestOpp(p,opps);
+  if(o){
+    const ang=Math.atan2(p.y-o.y,p.x-o.x);
+    p.tx=clamp(p.x+Math.cos(ang)*26,15,CW-15);
+    p.ty=clamp(p.y+Math.sin(ang)*26,15,CH-15);
+  }
+  p.state='hold'; p.shieldT=.4;
+}
+
+// UZAKLAŞTIR — kendi sahasından uzun top
+function doClear(p){
+  const s=G.sim;
+  addLog(`${p.ref.name.split(' ')[0]} uzaklaştırdı`,'info');
+  const ang=Math.atan2(randn()*CH*.3, p.dir*CW*.5);
+  releaseBall();
+  s.ball.vx=Math.cos(ang)*rand(300,400); s.ball.vy=Math.sin(ang)*rand(120,200)*(Math.random()<.5?-1:1)*.4;
+  s.ball.phase='loose'; s.ball.friction=.965;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// TOPSUZ OYUNCU AI
+// ═══════════════════════════════════════════════════════════════════
+function thinkOffBall(p){
+  const s=G.sim;
+  const b=s.ball;
+  const mates=teamOf(p), opps=oppOf(p);
+
+  if(p.role==='GK'){ thinkGK(p,opps); return; }
+
+  const myTeamHasBall=b.owner&&b.owner.team===p.team;
+  const oppHasBall=b.owner&&b.owner.team!==p.team;
+
+  // ── TOP SERBEST / PAS YOLDA ──
+  if(!b.owner){
+    // Pas bana geliyorsa karşıla
+    if(b.receiver===p){
+      const meet=predictBallMeet(p,b);
+      p.tx=meet.x; p.ty=meet.y; p.state='receive'; return;
+    }
+    // En yakın 2 oyuncu topa gider
+    const all=[...mates,...opps].filter(q=>q.role!=='GK');
+    all.sort((a,c)=>dist(a.x,a.y,b.x,b.y)-dist(c.x,c.y,b.x,b.y));
+    if(all.indexOf(p)<2||dist(p.x,p.y,b.x,b.y)<90){
+      const meet=predictBallMeet(p,b);
+      p.tx=meet.x; p.ty=meet.y; p.state='chase'; return;
+    }
+    // Diğerleri şekle döner
+    p.tx=p.hx; p.ty=p.hy; p.state='shape'; return;
   }
 
-  // Pas başarılı — ama rakip keser mi?
-  const oppInLine=oppArr.filter(o=>o.playerRef&&ptLineDist(o.x,o.y,p.x,p.y,target.x,target.y)<20);
-  if(oppInLine.length){
-    const interceptor=oppInLine[0];
-    const interProb=clamp(0.25-(successProb-0.5)*0.4,.05,.50);
-    if(Math.random()<interProb){
-      addLog(`${interceptor.playerRef.name.split(' ')[0]} pası kesti!`,'tackle');
-      const mx=lerp(p.x,target.x,.45)+randn()*12, my=lerp(p.y,target.y,.45)+randn()*12;
-      dropBall(); s.ball.x=mx; s.ball.y=my;
-      const ang=Math.atan2(interceptor.y-my,interceptor.x-mx);
-      s.ball.vx=Math.cos(ang)*60; s.ball.vy=Math.sin(ang)*60; s.ball.phase='traveling';
-      s.eventCd.set(p.slotId,rand(0.4,0.8)); return;
+  // ── HÜCUM: TAKIMIM TOPTA ──
+  if(myTeamHasBall){
+    thinkAttackSupport(p,b.owner,mates,opps);
+    return;
+  }
+
+  // ── SAVUNMA ──
+  if(oppHasBall){
+    thinkDefend(p,b.owner,mates,opps);
+    return;
+  }
+}
+
+// Topun ilerisinde karşılama noktası tahmini
+function predictBallMeet(p,b){
+  let bx=b.x,by=b.y,bvx=b.vx,bvy=b.vy;
+  for(let i=0;i<30;i++){
+    const t=i*.05;
+    const px2=bx+bvx*t*Math.pow(.94,i);
+    const py2=by+bvy*t*Math.pow(.94,i);
+    if(dist(p.x,p.y,px2,py2)<p.pace*t*1.05)
+      return {x:clamp(px2,10,CW-10),y:clamp(py2,10,CH-10)};
+  }
+  return {x:clamp(bx+bvx*.5,10,CW-10),y:clamp(by+bvy*.5,10,CH-10)};
+}
+
+// ── HÜCUM DESTEĞİ: boş alan bul, arkaya koş, oyun kur ─────────────
+function thinkAttackSupport(p,carrier,mates,opps){
+  const s=G.sim;
+  const tac=p.tac;
+  const dir=p.dir;
+  const progress=p.team==='home'?carrier.x/CW:(CW-carrier.x)/CW;
+  const buildup=progress<.38;
+  const counter=s.counter[p.team]>0;
+
+  // Aktif koşum varsa devam
+  if(p.run){ p.tx=p.run.tx; p.ty=p.run.ty; p.state='run'; return; }
+
+  // ── ARKAYA KOŞU tetikleme ──
+  const runnerRole=['ST','WG'].includes(p.role)||(p.role==='AM'&&tac.risk>.45)||(p.role==='FB'&&tac.wingBias>.7);
+  if(runnerRole && p.runCd<=0 && progress>.34 && p.stamina>25){
+    const carrierCalm=nearestOppDist(carrier,opps)>28;   // taşıyıcı kafasını kaldırabiliyor mu
+    const desire=(.16+p.eff.speed*.0016+p.eff.attack*.0012)
+      *(.7+tac.risk*.7)*(counter?1.9:1)*(carrierCalm?1.25:.6);
+    if(Math.random()<desire){
+      const lastDef=lastDefenderX(p.team,opps);
+      const txm=p.team==='home'?clamp(lastDef+45,CW*.55,CW*.92):clamp(lastDef-45,CW*.08,CW*.45);
+      const ty=clamp(lerp(p.y,CH/2,.35)+randn()*55,30,CH-30);
+      p.run={tx:txm,ty,ttl:rand(1.8,2.6)};
+      p.runCd=rand(4,8)*(counter?.5:1);
+      p.tx=txm; p.ty=ty; p.state='run';
+      return;
     }
   }
 
-  addLog(`${p.playerRef.name.split(' ')[0]} → ${target.playerRef.name.split(' ')[0]}`,'pass');
-  const ang=Math.atan2(target.y-p.y,target.x-p.x);
-  const spd=clamp(70+d*0.25,70,150);
-  dropBall(); s.ball.vx=Math.cos(ang)*spd; s.ball.vy=Math.sin(ang)*spd;
-  s.ball.phase='traveling'; s.ball.friction=.91;
-  target.brain.state='runner'; target.brain.targetTTL=0.6;
-  target.tx=target.x+Math.cos(ang)*25; target.ty=target.y+Math.sin(ang)*15;
-  s.eventCd.set(p.slotId,rand(0.4,0.7));
-}
-
-// ORTA
-function doCross(p, myArr, oppArr, isHome){
-  const s=G.sim;
-  if(s.eventCd.has(p.slotId)) return;
-  const targets=myArr.filter(q=>q!==p&&q.playerRef&&['ST','AM'].includes(q.role));
-  if(!targets.length){return;}
-  const target=targets[0|Math.random()*targets.length];
-  addLog(`${p.playerRef.name.split(' ')[0]} orta!`,'pass');
-  const goalX=isHome?CW-GOAL_DEPTH:GOAL_DEPTH;
-  const landX=lerp(target.x,goalX,.55)+randn()*20;
-  const landY=clamp(target.y+randn()*35,GOAL_TOP-15,GOAL_BOT+15);
-  const ang=Math.atan2(landY-p.y,landX-p.x);
-  dropBall(); s.ball.vx=Math.cos(ang)*110; s.ball.vy=Math.sin(ang)*110;
-  s.ball.phase='traveling'; s.ball.friction=.91;
-  target.brain.state='runner'; target.brain.targetTTL=1.1;
-  target.tx=landX; target.ty=landY;
-  s.eventCd.set(p.slotId,rand(0.5,1.0));
-}
-
-// ARA PAS
-function doThrough(p, decision, scan, myArr, isHome){
-  const s=G.sim;
-  if(s.eventCd.has(p.slotId)) return;
-  const target=decision.target||(myArr.filter(q=>q!==p&&q.playerRef&&['ST','WG'].includes(q.role))[0]);
-  if(!target) return;
-  const dir=isHome?1:-1;
-  addLog(`${p.playerRef.name.split(' ')[0]} ara pası!`,'pass');
-  const leadX=clamp(target.x+dir*55,20,CW-20);
-  const leadY=clamp(target.y+randn()*20,20,CH-20);
-  const ang=Math.atan2(leadY-p.y,leadX-p.x);
-  dropBall(); s.ball.vx=Math.cos(ang)*130; s.ball.vy=Math.sin(ang)*130;
-  s.ball.phase='traveling'; s.ball.friction=.90;
-  target.brain.state='runner'; target.brain.targetTTL=1.2;
-  target.tx=leadX; target.ty=leadY;
-  G.sim.counterTimer=3.0;
-  s.eventCd.set(p.slotId,rand(0.5,0.9));
-}
-
-// UZUN TOP
-function doLong(p, decision, myArr, isHome){
-  const s=G.sim;
-  if(s.eventCd.has(p.slotId)) return;
-  const dir=isHome?1:-1;
-  const targets=myArr.filter(q=>q!==p&&q.playerRef&&['ST','WG','AM'].includes(q.role));
-  if(!targets.length) return;
-  const target=decision.target||targets[0|Math.random()*targets.length];
-  addLog(`${p.playerRef.name.split(' ')[0]} uzun top!`,'pass');
-  const landX=clamp(target.x+dir*(70+Math.random()*50),20,CW-20);
-  const landY=clamp(target.y+randn()*40,20,CH-20);
-  const ang=Math.atan2(landY-p.y,landX-p.x);
-  dropBall(); s.ball.vx=Math.cos(ang)*150; s.ball.vy=Math.sin(ang)*150;
-  s.ball.phase='traveling'; s.ball.friction=.88;
-  target.brain.state='runner'; target.brain.targetTTL=1.4; target.tx=landX; target.ty=landY;
-  G.sim.counterTimer=3.5;
-  s.eventCd.set(p.slotId,rand(0.6,1.0));
-}
-
-// GERİ PAS (CB/GK'ya)
-function doBackpass(p, myArr, isHome){
-  const s=G.sim;
-  if(s.eventCd.has(p.slotId)) return;
-  const dir=isHome?-1:1;
-  const safe=myArr.filter(q=>q!==p&&q.playerRef&&(q.role==='CB'||q.role==='GK'||q.role==='DM'));
-  if(!safe.length) return;
-  const target=safe[0];
-  addLog(`${p.playerRef.name.split(' ')[0]} geri pas → ${target.playerRef.name.split(' ')[0]}`,'pass');
-  const ang=Math.atan2(target.y-p.y,target.x-p.x);
-  const spd=clamp(60+dist(p.x,p.y,target.x,target.y)*0.3,60,120);
-  dropBall(); s.ball.vx=Math.cos(ang)*spd; s.ball.vy=Math.sin(ang)*spd;
-  s.ball.phase='traveling'; s.ball.friction=.91;
-  s.eventCd.set(p.slotId,rand(0.4,0.7));
-}
-
-// ── GOL SONRASI ───────────────────────────────────────────
-function resetAfterGoal(nextTeam){
-  const s=G.sim;
-  for(const p of [...s.home,...s.away]){
-    p.vx=0; p.vy=0; p.tx=p.fx; p.ty=p.fy; p.hasBall=false;
-    p.brain.state='position'; p.brain.targetTTL=0; p.brain.actionCd=0;
+  // ── OYUN KURMA (kendi sahamızda) ──
+  if(buildup){
+    if(p.role==='DM'){ // kısa aç, açı ver
+      p.tx=clamp(carrier.x+dir*40,20,CW-20);
+      p.ty=clamp(lerp(carrier.y,CH/2,.5)+randn()*30,25,CH-25);
+      p.state='support'; return;
+    }
+    if(p.role==='FB'||p.role==='WG'){ // genişle
+      p.tx=clamp(p.hx+dir*20,20,CW-20);
+      p.ty=p.hy<CH/2?CH*.12:CH*.88;
+      p.state='support'; return;
+    }
+    if(p.role==='CB'){ // açıl, pas açısı oluştur
+      p.tx=clamp(p.hx,20,CW-20);
+      p.ty=clamp(p.hy+(p.hy<CH/2?-30:30),25,CH-25);
+      p.state='support'; return;
+    }
   }
-  s.ball.carrier=null; s.ball.phase='loose'; s.ball.lastKicker=null;
-  s.eventCd.clear(); s.tackleCd.clear();
-  assignKickoff(nextTeam);
+
+  // ── DESTEK NOKTASI ARAMA — pas hattı açık boş alan bul ──
+  const d=dist(p.x,p.y,carrier.x,carrier.y);
+  if(d<220){
+    const pt=bestSupportPoint(p,carrier,mates,opps);
+    p.tx=pt.x; p.ty=pt.y; p.state='support';
+  } else {
+    // Şekle göre ilerle (top tarafına kaydır)
+    p.tx=clamp(p.hx,20,CW-20);
+    p.ty=clamp(lerp(p.hy,carrier.y,.25),20,CH-20);
+    p.state='shape';
+  }
 }
 
-// ══════════════════════════════════════════
-// FİZİK & HAREKET
-// ══════════════════════════════════════════
-function updateAnchors(arr, tac, team){
+function nearestOppDist(p,opps){
+  let bd=1e9;
+  for(const o of opps){ if(o.role==='GK')continue; bd=Math.min(bd,dist(p.x,p.y,o.x,o.y)); }
+  return bd;
+}
+function lastDefenderX(team,opps){
+  // Hücum yönündeki en derin rakip alan oyuncusu
+  const xs=opps.filter(o=>o.role!=='GK').map(o=>o.x);
+  if(!xs.length) return CW/2;
+  return team==='home'?Math.max(...xs):Math.min(...xs);
+}
+
+// Aday noktalar örnekle: pas hattı açık + boş + ileri = iyi destek
+function bestSupportPoint(p,carrier,mates,opps){
+  const dir=p.dir;
+  let best={x:p.hx,y:p.hy},bestScore=-1e9;
+  for(let i=0;i<7;i++){
+    const ang=(i/7)*Math.PI*2;
+    const r=rand(55,110);
+    const cx=i===0?p.hx:clamp(carrier.x+Math.cos(ang)*r,20,CW-20);
+    const cy=i===0?p.hy:clamp(carrier.y+Math.sin(ang)*r,20,CH-20);
+    // rolün bölgesinden çok uzaklaşma
+    if(dist(cx,cy,p.hx,p.hy)>150) continue;
+    let score=0;
+    // pas hattı açık mı
+    let lane=999;
+    for(const o of opps){ if(o.role!=='GK') lane=Math.min(lane,ptLineDist(o.x,o.y,carrier.x,carrier.y,cx,cy)); }
+    score+=clamp(lane,0,50);
+    // boşluk
+    let near=999;
+    for(const o of opps){ if(o.role!=='GK') near=Math.min(near,dist(o.x,o.y,cx,cy)); }
+    score+=clamp(near,0,60)*.5;
+    // ilerleme
+    score+=(cx-carrier.x)*dir*.30;
+    // takım arkadaşlarından ayrış
+    for(const m of mates){ if(m!==p&&dist(m.x,m.y,cx,cy)<45) score-=25; }
+    if(score>bestScore){bestScore=score;best={x:cx,y:cy};}
+  }
+  return best;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// SAVUNMA AI — pres ataması + adam markajı + hat
+// ═══════════════════════════════════════════════════════════════════
+function assignDefense(defTeam,carrier){
+  const tac=tacticOf(defTeam[0].team);
+  // Presçi seçimi: mesafe / rol istekliliği
+  const willing={ST:.7,WG:.85,AM:.95,DM:1.15,FB:1.0,CB:.85,GK:0};
+  const cands=defTeam.filter(q=>q.role!=='GK'&&q.stunT<=0&&q.stamina>15);
+  cands.sort((a,b)=>
+    dist(a.x,a.y,carrier.x,carrier.y)/(willing[a.role]||1)
+   -dist(b.x,b.y,carrier.x,carrier.y)/(willing[b.role]||1));
+  const nPress=tac.pressInt>.8?2:1;
+  defTeam.forEach(q=>q.pressing=false);
+  cands.slice(0,nPress).forEach(q=>{
+    // Pres menzili taktiğe bağlı
+    const range=60+tac.pressInt*160;
+    if(dist(q.x,q.y,carrier.x,carrier.y)<range) q.pressing=true;
+  });
+  // Adam markajı ataması — kaleye en yakın tehlikeli rakipler önce
+  const attackers=oppOf(defTeam[0]).filter(o=>o!==carrier&&o.role!=='GK');
+  const og=ownGoalX(defTeam[0].team);
+  attackers.sort((a,b)=>Math.abs(a.x-og)-Math.abs(b.x-og));
+  const markers=defTeam.filter(q=>!q.pressing&&q.role!=='GK');
+  const taken=new Set();
+  for(const q of markers) q.markTarget=null;
+  for(const att of attackers){
+    let best=null,bd=1e9;
+    for(const q of markers){
+      if(taken.has(q)) continue;
+      const d=dist(q.x,q.y,att.x,att.y);
+      if(d<bd){bd=d;best=q;}
+    }
+    if(best&&bd<200){ best.markTarget=att; taken.add(best); }
+  }
+}
+
+function thinkDefend(p,carrier,mates,opps){
   const s=G.sim;
+  const tac=p.tac;
+  const og=ownGoalX(p.team);
+
+  // ── PRES GÖREVİ ──
+  if(p.pressing){
+    p.tx=carrier.x; p.ty=carrier.y; p.state='press';
+    tryTackle(p,carrier);
+    return;
+  }
+
+  // ── SAVUNMA HATTI (CB/FB) ──
+  if(p.role==='CB'||p.role==='FB'){
+    // Hat derinliği: taktik + top konumu
+    const depth=lerp(CW*.30,CW*.14,tac.defDepth);   // kaleden uzaklık
+    let lineX=p.team==='home'?6+depth:CW-6-depth;
+    // Toptan daha ileride kalma (top yaklaşınca hat çöker)
+    if(p.team==='home') lineX=Math.min(lineX,carrier.x-35);
+    else lineX=Math.max(lineX,carrier.x+35);
+    lineX=clamp(lineX,p.team==='home'?25:CW*.5,p.team==='home'?CW*.5:CW-25);
+    // Markaj görevi varsa ve hat civarındaysa adamı tut (gol tarafı)
+    if(p.markTarget&&Math.abs(p.markTarget.x-lineX)<90){
+      p.tx=lerp(p.markTarget.x,og,.12);
+      p.ty=lerp(p.markTarget.y,CH/2,.12);
+    } else {
+      p.tx=lineX;
+      p.ty=clamp(lerp(p.hy,carrier.y,.45),25,CH-25);
+    }
+    p.state='line';
+    if(dist(p.x,p.y,carrier.x,carrier.y)<30) tryTackle(p,carrier);
+    return;
+  }
+
+  // ── DM: hattın önünü tara, pas hattını kes ──
+  if(p.role==='DM'){
+    if(p.markTarget){
+      // Taşıyıcı ile markajım arasındaki pas hattını kapat
+      p.tx=lerp(carrier.x,p.markTarget.x,.55);
+      p.ty=lerp(carrier.y,p.markTarget.y,.55);
+    } else {
+      p.tx=clamp(lerp(og,carrier.x,.55),30,CW-30);
+      p.ty=clamp(lerp(CH/2,carrier.y,.5),25,CH-25);
+    }
+    p.state='mark';
+    if(dist(p.x,p.y,carrier.x,carrier.y)<28) tryTackle(p,carrier);
+    return;
+  }
+
+  // ── AM/WG/ST: geri katlanma + markaj ──
+  if(p.markTarget&&tac.pressInt>.3){
+    p.tx=lerp(p.markTarget.x,og,.10);
+    p.ty=lerp(p.markTarget.y,CH/2,.10);
+    p.state='mark';
+  } else {
+    // Şekil koruma — taktik derinliğine göre katlan
+    const fold=lerp(.2,.55,tac.defDepth);
+    p.tx=clamp(lerp(p.hx,og,fold*.4),20,CW-20);
+    p.ty=clamp(lerp(p.hy,carrier.y,.3),20,CH-20);
+    p.state='shape';
+  }
+  if(dist(p.x,p.y,carrier.x,carrier.y)<28) tryTackle(p,carrier);
+}
+
+// ── TOP KAPMA MÜCADELESİ ─────────────────────────────────────────
+function tryTackle(p,carrier){
+  const s=G.sim;
+  if(p.tackleCd>0||p.stunT>0) return;
+  const d=dist(p.x,p.y,carrier.x,carrier.y);
+  if(d>26) return;
+  p.tackleCd=.5; // deneme sıklığı sınırı
+
+  // savunma gücü vs taşıyıcının kontrolü
+  const defP=p.defendPow*(p.tac.signature==='tackle'?p.tacBonus:1);
+  const ctrl=carrier.control+(carrier.shieldT>0?carrier.eff.physical*.25:0);
+  let prob=clamp(.16+(defP-ctrl)*.005+p.tac.pressInt*.10,.05,.62);
+  if(Math.random()<prob){
+    addLog(`${p.ref.name.split(' ')[0]} topu kaptı!`,'tackle');
+    releaseBall();
+    const b=s.ball;
+    b.x=lerp(carrier.x,p.x,.5); b.y=lerp(carrier.y,p.y,.5);
+    b.vx=p.dir*rand(20,50)+randn()*25; b.vy=randn()*35;
+    b.phase='loose'; b.lastKicker=carrier; b.noPickupT=.3;
+    carrier.stunT=.35;
+    p.tackleCd=.8;
+  } else {
+    p.tackleCd=rand(.9,1.5);   // ıskaladı — kısa süre tekrar dalamaz
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// KALECİ AI
+// ═══════════════════════════════════════════════════════════════════
+function thinkGK(p,opps){
+  const s=G.sim;
+  const b=s.ball;
+  const og=ownGoalX(p.team);
+  const lineX=og+p.dir*10;
+
+  // Topu tutuyorsam → hemen dağıt (thinkCarrier'a girmeden burada)
+  if(b.owner===p){
+    const mates=teamOf(p).filter(m=>m!==p);
+    let best=null,bu=-1e9;
+    for(const m of mates){
+      let lane=999;
+      for(const o of opps) lane=Math.min(lane,ptLineDist(o.x,o.y,p.x,p.y,m.x,m.y));
+      const u=clamp(lane,0,60)+(m.x-p.x)*p.dir*.15-dist(p.x,p.y,m.x,m.y)*.05;
+      if(u>bu){bu=u;best=m;}
+    }
+    if(best&&p.decideCd<=0){
+      const d=dist(p.x,p.y,best.x,best.y);
+      const ang=Math.atan2(best.y-p.y,best.x-p.x)+randn()*(1.05-p.eff.passing/120)*.15;
+      releaseBall();
+      b.vx=Math.cos(ang)*clamp(200+d*.8,220,420); b.vy=Math.sin(ang)*clamp(200+d*.8,220,420);
+      b.phase='pass'; b.receiver=best; b.friction=.945;
+      best.state='receive';
+      p.decideCd=.5;
+    }
+    return;
+  }
+
+  // Top bana yakın ve sahipsiz → çık ve topla
+  if(!b.owner&&b.phase!=='shot'&&Math.abs(b.x-og)<CW*.16&&dist(p.x,p.y,b.x,b.y)<80){
+    p.tx=b.x; p.ty=b.y; p.state='gk_claim'; return;
+  }
+
+  // Şut geliyor → kurtarış pozisyonu (doShot yönlendirdi, koru)
+  if(b.phase==='shot'&&b.shot&&b.shot.team!==p.team){ return; }
+
+  // Normal pozisyon: top ile kale arasında açıyı kapa
+  const ty=clamp(lerp(CH/2,b.y,.4),GOAL_TOP+8,GOAL_BOT-8);
+  const carrierNear=b.owner&&b.owner.team!==p.team&&Math.abs(b.owner.x-og)<CW*.28;
+  p.tx=lineX+(carrierNear?p.dir*14:p.dir*4);
+  p.ty=ty;
+  p.state='gk';
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// HAREKET & FİZİK
+// ═══════════════════════════════════════════════════════════════════
+function updateAnchors(arr,team){
+  const s=G.sim;
+  const tac=tacticOf(team);
   const isHome=team==='home';
-  const attacking=s.ball.carrier&&(isHome?s.home:s.away).includes(s.ball.carrier);
-  const homeSlots=FORMATIONS[G.formation];
+  const slots=FORMATIONS[G.formation];
+  const attacking=s.ball.owner&&s.ball.owner.team===team;
+  const ballShift=clamp((s.ball.x-CW/2)/(CW/2),-1,1)*40; // top tarafına kaydır
 
   for(const p of arr){
     let ax,ay;
-    if(isHome){
-      const sl=homeSlots.find(s2=>s2.id===p.slotId);
-      if(sl){ax=sl.xp*CW*0.84+20;ay=sl.yp*CH;}else{ax=CW/2;ay=CH/2;}
-    } else {
-      const i=homeSlots.findIndex(s2=>'A'+s2.id===p.slotId);
-      if(i>=0){ax=CW-(homeSlots[i].xp*CW*0.84+20);ay=homeSlots[i].yp*CH;}else{ax=CW/2;ay=CH/2;}
-    }
-    const dir=isHome?1:-1;
-    let advance=tac.lineH*110;
+    const sl=slots.find(s2=>(isHome?s2.id:'A'+s2.id)===p.slotId);
+    if(sl){
+      ax=isHome?sl.xp*CW*0.84+20:CW-(sl.xp*CW*0.84+20);
+      ay=sl.yp*CH;
+    } else { ax=CW/2; ay=CH/2; }
+    const dir=p.dir;
+    let advance=tac.lineH*100;
     if(attacking){
-      if(p.role==='ST') advance+=38;
-      else if(p.role==='AM') advance+=26;
-      else if(p.role==='WG') advance+=20;
+      advance+=({ST:40,WG:30,AM:26,DM:8,FB:6,CB:0,GK:0}[p.role]||0);
     } else {
-      advance-=tac.defDepth*28;
-      if(p.role==='CB') advance-=22;
-      else if(p.role==='FB') advance-=16;
-      else if(p.role==='DM') advance-=14;
+      advance-=tac.defDepth*30;
+      advance-=({CB:20,FB:16,DM:12}[p.role]||0);
     }
-    if(p.role==='GK'){ advance=0; }
-    if(p.role==='WG'&&tac.wingBias>0.6){
-      const wp=(tac.wingBias-0.6)*70;
-      ay=ay<CH/2?Math.max(20,ay-wp):Math.min(CH-20,ay+wp);
+    if(p.role==='GK') advance=0;
+    if(p.role!=='GK') ax+=ballShift*.5;
+    if(p.role==='WG'&&tac.wingBias>.6){
+      const wp=(tac.wingBias-.6)*80;
+      ay=ay<CH/2?Math.max(22,ay-wp):Math.min(CH-22,ay+wp);
     }
-    if(tac.busFactor>0.3&&['CB','FB','DM'].includes(p.role)) advance-=tac.busFactor*38;
-    p.fx=clamp(ax+dir*advance,20,CW-20);
-    p.fy=clamp(ay,20,CH-20);
+    p.hx=clamp(ax+dir*advance,20,CW-20);
+    p.hy=clamp(ay,20,CH-20);
   }
 }
 
-function movePlayer(p,dt){
+function moveAgent(p,dt){
+  if(p.stunT>0){ p.vx*=.85; p.vy*=.85; p.x+=p.vx*dt; p.y+=p.vy*dt; return; }
   const dx=p.tx-p.x, dy=p.ty-p.y, d=Math.hypot(dx,dy);
-  const spd=(p.playerRef?.speed||60)/100;
-  const stam=clamp((p.stamina||100)/100,0.35,1.0);
-  const isGK=p.role==='GK';
-
-  let maxSpd;
-  if(isGK) maxSpd=100+spd*60;
-  else if(p.brain.state==='chase'||p.brain.state==='runner'||p.brain.state==='press') maxSpd=160+spd*115;
-  else maxSpd=90+spd*60;
+  const stam=clamp(p.stamina/100,.4,1)*.5+.5;
+  const sprintStates=new Set(['press','chase','run','receive','dribble','gk_dive','gk_claim']);
+  let maxSpd=sprintStates.has(p.state)?p.pace:p.pace*.62;
+  if(p.burstT>0) maxSpd=p.pace*1.3;
+  if(G.sim.ball.owner===p) maxSpd*=.82;     // top sürerken yavaşlar
+  if(G.sim.counter[p.team]>0&&p.tac.signature==='through') maxSpd*=1.06;
   maxSpd*=stam;
 
-  if(d>0.5){
-    const accel=maxSpd*6*dt;
-    p.vx=lerp(p.vx,(dx/d)*maxSpd,.38);
-    p.vy=lerp(p.vy,(dy/d)*maxSpd,.38);
-  } else {
-    p.vx*=0.80; p.vy*=0.80;
+  if(d>2){
+    p.vx=lerp(p.vx,(dx/d)*maxSpd,.30);
+    p.vy=lerp(p.vy,(dy/d)*maxSpd,.30);
+  } else { p.vx*=.75; p.vy*=.75; }
+  const sp=Math.hypot(p.vx,p.vy);
+  if(sp>maxSpd){p.vx=p.vx/sp*maxSpd;p.vy=p.vy/sp*maxSpd;}
+  p.x=clamp(p.x+p.vx*dt,8,CW-8);
+  p.y=clamp(p.y+p.vy*dt,8,CH-8);
+  if(G.sim.ball.owner===p){
+    // Top ayakta — hafif önde taşınır
+    const b=G.sim.ball;
+    b.x=p.x+p.dir*9; b.y=p.y; b.vx=0; b.vy=0;
   }
-  const spd2=Math.hypot(p.vx,p.vy);
-  if(spd2>maxSpd){p.vx=p.vx/spd2*maxSpd;p.vy=p.vy/spd2*maxSpd;}
-  p.x=clamp(p.x+p.vx*dt,5,CW-5);
-  p.y=clamp(p.y+p.vy*dt,5,CH-5);
-  if(G.sim.ball.carrier===p){G.sim.ball.x=p.x;G.sim.ball.y=p.y;}
 }
 
 function separatePlayers(all){
@@ -1501,9 +1518,9 @@ function separatePlayers(all){
     for(let j=i+1;j<all.length;j++){
       const b=all[j];
       const dx=a.x-b.x,dy=a.y-b.y,d=Math.hypot(dx,dy);
-      const minD=a.team===b.team?36:28;
+      const minD=a.team===b.team?32:24;
       if(d<minD&&d>0){
-        const push=(minD-d)*0.28;
+        const push=(minD-d)*.25;
         a.x+=(dx/d)*push;a.y+=(dy/d)*push;
         b.x-=(dx/d)*push;b.y-=(dy/d)*push;
       }
@@ -1511,59 +1528,98 @@ function separatePlayers(all){
   }
 }
 
-function updateBallPhysics(dt){
-  const b=G.sim.ball;
+// ── TOP FİZİĞİ + YAKALAMA + GOL ───────────────────────────────────
+function updateBall(dt){
+  const s=G.sim;
+  const b=s.ball;
+  if(b.noPickupT>0) b.noPickupT-=dt;
   if(b.phase==='carried') return;
+
   b.x+=b.vx*dt; b.y+=b.vy*dt;
   const fri=Math.pow(b.friction,dt*60);
   b.vx*=fri; b.vy*=fri;
-  if(b.x<10){b.vx=Math.abs(b.vx)*0.65;b.x=10;}
-  if(b.x>CW-10){b.vx=-Math.abs(b.vx)*0.65;b.x=CW-10;}
-  if(b.y<10){b.vy=Math.abs(b.vy)*0.65;b.y=10;}
-  if(b.y>CH-10){b.vy=-Math.abs(b.vy)*0.65;b.y=CH-10;}
-  if(Math.hypot(b.vx,b.vy)<5) b.phase='loose';
-}
+  const spd=Math.hypot(b.vx,b.vy);
 
-function checkPickup(){
-  const b=G.sim.ball;
-  if(b.phase==='carried') return;
-  const all=[...G.sim.home,...G.sim.away].filter(p=>p.playerRef&&p!==b.lastKicker);
-  all.sort((a,b2)=>dist(a.x,a.y,b.x,b.y)-dist(b2.x,b2.y,b.x,b.y));
-  for(const p of all.slice(0,4)){
-    const d=dist(p.x,p.y,b.x,b.y);
-    if(d<20){
-      pickUp(p);
-      const tac=p.team==='home'?TACTICS[G.tactic]:TACTICS[G.opponent.tactic];
-      if(tac.counterTrig>0.75){
-        const prog=p.team==='home'?p.x/CW:(CW-p.x)/CW;
-        if(prog<0.38){G.sim.counterTimer=3.5;addLog('Kontra fırsatı!','info');}
+  // ── GOL / KURTARIŞ KONTROLÜ ──
+  if(b.phase==='shot'&&b.shot){
+    const sh=b.shot;
+    const goalLine=sh.team==='home'?CW-10:10;
+    const crossed=sh.team==='home'?b.x>=goalLine:b.x<=goalLine;
+    if(crossed){
+      if(sh.outcome==='goal'&&b.y>GOAL_TOP-4&&b.y<GOAL_BOT+4){
+        scoreGoal(sh.team,sh.shooter);
+      } else if(sh.outcome==='save'&&sh.gk){
+        addLog(`${sh.gk.ref.name.split(' ')[0]} KURTARDI! 🧤`,'shot');
+        b.x=sh.gk.x; b.y=sh.gk.y; b.vx=0; b.vy=0;
+        gainPossession(sh.gk);
+      } else {
+        // dışarı — sektir
+        b.vx=-b.vx*.4; b.vy+=randn()*40; b.phase='loose'; b.shot=null; b.friction=.94;
       }
-      break;
+      return;
     }
+    // Kurtarış: GK topa yeterince yaklaşırsa erken tutar
+    if(sh.outcome==='save'&&sh.gk&&dist(sh.gk.x,sh.gk.y,b.x,b.y)<22){
+      addLog(`${sh.gk.ref.name.split(' ')[0]} KURTARDI! 🧤`,'shot');
+      gainPossession(sh.gk);
+      return;
+    }
+  }
+
+  // Duvarlar (volta — taç yok, sektirir)
+  if(b.x<10){b.vx=Math.abs(b.vx)*.6;b.x=10;}
+  if(b.x>CW-10){b.vx=-Math.abs(b.vx)*.6;b.x=CW-10;}
+  if(b.y<10){b.vy=Math.abs(b.vy)*.6;b.y=10;}
+  if(b.y>CH-10){b.vy=-Math.abs(b.vy)*.6;b.y=CH-10;}
+
+  if(spd<8&&b.phase!=='carried'){ b.phase='loose'; b.shot=null; }
+
+  // ── YAKALAMA (pas alma + araya girme doğal yolla) ──
+  if(b.phase==='shot') return;    // şutu sadece GK kurtarır (yukarıda)
+  const all=[...s.home,...s.away];
+  for(const p of all){
+    if(p.role==='GK'&&Math.abs(p.x-ownGoalX(p.team))>CW*.2) continue;
+    if(b.noPickupT>0&&p===b.lastKicker) continue;
+    if(p.stunT>0) continue;
+    const isReceiver=b.receiver===p;
+    const capR=isReceiver?24:14;
+    if(dist(p.x,p.y,b.x,b.y)>capR) continue;
+    // Hızlı top kontrol zorluğu: kontrol statı düşükse sekme şansı
+    if(spd>140&&!isReceiver){
+      const ctl=clamp(p.control/100,.3,.95);
+      if(Math.random()>ctl){ // sekti
+        b.vx+=randn()*60; b.vy+=randn()*60; b.noPickupT=.2; b.lastKicker=p;
+        continue;
+      }
+    }
+    // Araya girme logu
+    if(b.phase==='pass'&&b.receiver&&p.team!==b.receiver.team)
+      addLog(`${p.ref.name.split(' ')[0]} araya girdi!`,'tackle');
+    gainPossession(p);
+    return;
   }
 }
 
-function doInterchange(){
-  for(const arr of [G.sim.home,G.sim.away]){
-    const am=arr.find(p=>p.role==='AM');
-    const wgs=arr.filter(p=>p.role==='WG');
-    if(am&&wgs.length){
-      const w=wgs[0|Math.random()*wgs.length];
-      [am.fx,w.fx]=[w.fx+randn()*14,am.fx+randn()*14];
-      [am.fy,w.fy]=[w.fy+randn()*14,am.fy+randn()*14];
-    }
-  }
+function scoreGoal(team,shooter){
+  const s=G.sim;
+  s.score[team]++;
+  updateScore();
+  addLog(`⚽ GOL! ${shooter.ref.name} — ${s.score.home}–${s.score.away}`,'goal');
+  showGoalAnim(shooter.ref.name);
+  s.ball.vx=0; s.ball.vy=0; s.ball.phase='loose'; s.ball.shot=null; s.ball.owner=null; s.ball.receiver=null;
+  s.freezeT=1.6;
+  setTimeout(()=>{ if(G.sim.running) kickoff(team==='home'?'away':'home'); },100);
 }
 
-function staminaTick(dt,homeTac,awayTac){
-  const decay=(p,tac)=>{
-    let d=0.18*tac.tempo;
-    d+=tac.pressInt*.12;
-    if(p.brain.state==='press'||p.brain.state==='runner'||p.brain.state==='chase') d+=.22;
-    p.stamina=Math.max(0,p.stamina-d*dt*100);
-  };
-  G.sim.home.forEach(p=>decay(p,homeTac));
-  G.sim.away.forEach(p=>decay(p,awayTac));
+function staminaTick(dt){
+  for(const p of [...G.sim.home,...G.sim.away]){
+    const tac=p.tac;
+    let drain=.14*tac.tempo+tac.pressInt*.08;
+    const sp=Math.hypot(p.vx,p.vy);
+    if(sp>p.pace*.75) drain+=.25;
+    drain*=clamp(1.25-p.eff.physical/200,.6,1.2); // fizik yüksek → az yorulur
+    p.stamina=Math.max(0,p.stamina-drain*dt*10);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1581,13 +1637,11 @@ function drawField(){
   ctx.beginPath();ctx.arc(CW/2,CH/2,56,0,Math.PI*2);ctx.stroke();
   ctx.fillStyle='rgba(255,255,255,.6)';
   ctx.beginPath();ctx.arc(CW/2,CH/2,3,0,Math.PI*2);ctx.fill();
-  // Kale alanları
   ctx.strokeStyle='rgba(255,255,255,0.55)';
   ctx.strokeRect(6,CH*.26,56,CH*.48);
   ctx.strokeRect(6,CH*.355,24,CH*.29);
   ctx.strokeRect(CW-62,CH*.26,56,CH*.48);
   ctx.strokeRect(CW-30,CH*.355,24,CH*.29);
-  // Kale direkleri
   ctx.strokeStyle='rgba(255,255,255,0.9)'; ctx.lineWidth=4;
   ctx.beginPath();ctx.moveTo(6,GOAL_TOP);ctx.lineTo(6,GOAL_BOT);ctx.stroke();
   ctx.beginPath();ctx.moveTo(CW-6,GOAL_TOP);ctx.lineTo(CW-6,GOAL_BOT);ctx.stroke();
@@ -1597,78 +1651,71 @@ function drawField(){
 function drawFrame(){
   drawField();
   drawBall();
-  for(const p of G.sim.away) drawPlayer(p);
-  for(const p of G.sim.home) drawPlayer(p);
+  for(const p of G.sim.away) drawAgent(p);
+  for(const p of G.sim.home) drawAgent(p);
 }
 
-function drawPlayer(p){
-  if(!p.playerRef) return;
+function drawAgent(p){
+  if(!p.ref) return;
   const x=p.rx, y=p.ry;
   const isHome=p.team==='home';
-  const isCarrier=G.sim.ball.carrier===p;
+  const isCarrier=G.sim.ball.owner===p;
   const isGK=p.role==='GK';
-  const stam=clamp((p.stamina||100)/100,0,1);
+  const stam=clamp(p.stamina/100,0,1);
 
-  // Gölge
   ctx.fillStyle='rgba(0,0,0,0.25)';
   ctx.beginPath();ctx.ellipse(x,y+14,10,4,0,0,Math.PI*2);ctx.fill();
 
-  // AI durum rengi hafif halka
   const stateColor={
-    chase:'rgba(251,191,36,0.4)',
-    press:'rgba(248,113,113,0.5)',
-    runner:'rgba(74,222,128,0.4)',
-    support:'rgba(96,165,250,0.3)',
-    gk_ready:'rgba(200,200,255,0.4)',
-  }[p.brain.state]||null;
+    chase:'rgba(251,191,36,0.45)',
+    press:'rgba(248,113,113,0.55)',
+    run:'rgba(74,222,128,0.55)',
+    receive:'rgba(96,165,250,0.45)',
+    dribble:'rgba(232,121,249,0.55)',
+    stun:'rgba(120,120,120,0.5)',
+  }[p.state]||null;
   if(stateColor){
     ctx.strokeStyle=stateColor; ctx.lineWidth=2;
-    ctx.beginPath();ctx.arc(x,y,22,0,Math.PI*2);ctx.stroke();
+    ctx.beginPath();ctx.arc(x,y,21,0,Math.PI*2);ctx.stroke();
   }
 
-  // Gövde
   let fillColor=isHome?'#2563eb':'#dc2626';
   if(isGK) fillColor=isHome?'#f59e0b':'#7c3aed';
   ctx.fillStyle=fillColor;
   ctx.beginPath();ctx.arc(x,y,isGK?14:13,0,Math.PI*2);ctx.fill();
 
-  // Stamina ark
   const stAngle=-Math.PI/2;
   ctx.strokeStyle=stam>.5?'rgba(74,222,128,0.75)':stam>.25?'rgba(251,191,36,0.75)':'rgba(248,113,113,0.75)';
   ctx.lineWidth=2.5;
   ctx.beginPath();ctx.arc(x,y,isGK?16:15,stAngle,stAngle+stam*Math.PI*2);ctx.stroke();
 
-  // Taşıyıcı halkası
   if(isCarrier){
     ctx.strokeStyle='rgba(255,255,255,0.95)';ctx.lineWidth=2.5;
-    ctx.beginPath();ctx.arc(x,y,20,0,Math.PI*2);ctx.stroke();
+    ctx.beginPath();ctx.arc(x,y,19,0,Math.PI*2);ctx.stroke();
   }
 
-  // Rol yazısı
   ctx.fillStyle='#fff';
   ctx.font=`bold 9px 'Barlow Condensed',sans-serif`;
   ctx.textAlign='center';ctx.textBaseline='middle';
   ctx.fillText(p.role,x,y);
 
-  // İsim
   ctx.fillStyle='rgba(255,255,255,0.88)';
   ctx.font=`10px 'Barlow Condensed',sans-serif`;
-  ctx.fillText(p.playerRef.name.split(' ')[0],x,y-24);
+  ctx.fillText(p.ref.name.split(' ')[0],x,y-24);
 
   ctx.lineWidth=1;
 }
 
 function drawBall(){
-  const b=G.sim.ball;
+  const b=G.sim.ball; if(!b) return;
   const spd=Math.hypot(b.vx,b.vy);
   if(spd>25){
-    const g=ctx.createRadialGradient(b.x,b.y,0,b.x,b.y,10+spd*.025);
+    const g=ctx.createRadialGradient(b.x,b.y,0,b.x,b.y,10+spd*.02);
     g.addColorStop(0,'rgba(255,255,255,0.35)');g.addColorStop(1,'transparent');
-    ctx.fillStyle=g;ctx.beginPath();ctx.arc(b.x,b.y,10+spd*.025,0,Math.PI*2);ctx.fill();
-    // Hareket izi
-    const trail=Math.min(spd/200,1);
-    ctx.strokeStyle=`rgba(255,255,255,${trail*0.2})`;ctx.lineWidth=2;
-    ctx.beginPath();ctx.moveTo(b.x,b.y);ctx.lineTo(b.x-b.vx*.06,b.y-b.vy*.06);ctx.stroke();
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(b.x,b.y,10+spd*.02,0,Math.PI*2);ctx.fill();
+    const trail=Math.min(spd/300,1);
+    ctx.strokeStyle=`rgba(255,255,255,${trail*0.25})`;ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(b.x,b.y);ctx.lineTo(b.x-b.vx*.05,b.y-b.vy*.05);ctx.stroke();
   }
   ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(b.x,b.y,6,0,Math.PI*2);ctx.fill();
   ctx.strokeStyle='#222';ctx.lineWidth=1;ctx.beginPath();ctx.arc(b.x,b.y,6,0,Math.PI*2);ctx.stroke();
@@ -1682,7 +1729,7 @@ function drawBall(){
 // ── İstatistikler ────────────────────────────────────────
 function updateMatchStats(){
   const s=G.sim;
-  if(s.ball.carrier) s.possFrames[s.ball.carrier.team]++;
+  if(s.ball&&s.ball.owner) s.possFrames[s.ball.owner.team]++;
   const total=s.possFrames.home+s.possFrames.away+1;
   const ph=Math.round(s.possFrames.home/total*100);
   const hp=$('#statPosHome');if(hp)hp.textContent=ph;

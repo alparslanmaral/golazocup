@@ -299,57 +299,127 @@ body {
   height: 100%;
 }
 
-/* Dropzone (slot) */
-.slot-zone {
+/* ===== FIFA tarzı oyuncu kartı (kadro slotu + yedek) ===== */
+.slot-card {
   position: absolute;
-  width: 70px;
-  height: 70px;
+  width: 94px;
+  height: 130px;
   transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   cursor: pointer;
-  border-radius: 50%;
+  border-radius: 8px 8px 6px 6px;
   border: 2px dashed rgba(255,255,255,0.25);
-  background: rgba(0,0,0,0.3);
-  transition: all .2s;
+  background: rgba(0,0,0,0.35);
+  transition: border-color .2s, background .2s, transform .15s;
   z-index: 2;
   user-select: none;
+  padding: 4px 4px 3px;
+  justify-content: center;
 }
-.slot-zone:hover { border-color: var(--green); background: rgba(74,222,128,0.1); }
-.slot-zone.dragover { border-color: var(--green); border-style: solid; background: rgba(74,222,128,0.2); }
-.slot-zone.filled {
+.slot-card:hover { border-color: var(--green); background: rgba(74,222,128,0.1); }
+.slot-card.dragover { border-color: var(--green); border-style: solid; background: rgba(74,222,128,0.2); }
+.slot-card.dragging { opacity: .4; }
+.slot-card.filled {
   border-style: solid;
-  border-color: var(--blue);
-  background: rgba(96,165,250,0.15);
+  justify-content: flex-start;
+  background: linear-gradient(160deg, #232823 0%, #161a16 55%, #101310 100%);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.5);
 }
-.slot-zone.filled:hover { border-color: var(--red); background: rgba(248,113,113,0.15); }
+.slot-card.filled:hover { transform: translate(-50%, -50%) translateY(-3px); }
+/* OVR seviyesine göre kart çerçevesi */
+.slot-card.tier-elite { border-color: #fbbf24; background: linear-gradient(160deg, #38301a 0%, #1d1a10 55%, #131108 100%); }
+.slot-card.tier-good  { border-color: #4ade80; }
+.slot-card.tier-avg   { border-color: #60a5fa; }
+.slot-card.tier-weak  { border-color: rgba(255,255,255,0.25); }
+
 .slot-role {
   font-family: 'Bebas Neue', sans-serif;
-  font-size: 14px;
+  font-size: 16px;
   letter-spacing: 1px;
-  color: rgba(255,255,255,0.4);
+  color: rgba(255,255,255,0.45);
 }
-.slot-filled-role {
+.slot-hint { font-size: 8px; color: var(--text3); letter-spacing: 1px; }
+
+.sc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 3px;
+  line-height: 1;
+}
+.sc-ovr {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 17px;
+}
+.sc-pos {
   font-family: 'Bebas Neue', sans-serif;
   font-size: 11px;
   letter-spacing: 1px;
-  color: var(--blue);
-}
-.slot-filled-name {
-  font-size: 10px;
   color: var(--text2);
-  text-align: center;
-  max-width: 64px;
+}
+.sc-face {
+  width: 42px;
+  height: 42px;
+  margin: 1px 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 35%, #2c332c, #141714);
+  border: 1px solid rgba(255,255,255,0.12);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.sc-face img { width: 100%; height: 100%; object-fit: cover; }
+.face-initials {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 16px;
+  color: var(--text2);
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+.sc-name {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  max-width: 86px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+  width: 100%;
+  text-align: center;
+  padding-bottom: 1px;
+}
+.sc-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1px 6px;
+  margin-top: 3px;
+  line-height: 1.25;
+}
+.sc-stat {
+  font-size: 7px;
+  letter-spacing: .4px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+.sc-stat b {
+  font-size: 9.5px;
+  color: var(--text2);
+  margin-right: 1px;
 }
 .slot-remove {
   position: absolute;
-  top: -4px;
-  right: -4px;
+  top: -6px;
+  right: -6px;
   width: 18px;
   height: 18px;
   background: var(--red);
@@ -362,8 +432,34 @@ body {
   align-items: center;
   justify-content: center;
   line-height: 1;
+  z-index: 3;
 }
-.slot-zone.filled:hover .slot-remove { display: flex; }
+.slot-card.filled:hover .slot-remove { display: flex; }
+
+/* Yedek kulübesindeki kartlar — akış içinde dizilir */
+.bench-list .slot-card.bench {
+  position: static;
+  transform: none;
+  cursor: grab;
+  flex-shrink: 0;
+}
+.bench-list .slot-card.bench:hover { transform: translateY(-3px); }
+
+/* Transfer listesi yüz avatarı */
+.tr-face {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 35%, #2c332c, #141714);
+  border: 1px solid rgba(255,255,255,0.12);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tr-face img { width: 100%; height: 100%; object-fit: cover; }
+.tr-face .face-initials { font-size: 13px; }
 
 /* Yedek kulübesi */
 .bench-area {
