@@ -26,10 +26,24 @@ function ptLineDist(px,py,x1,y1,x2,y2){
   return dist(px,py, x1+t*dx, y1+t*dy);
 }
 
+// Pozisyona göre OVR ağırlıkları — her rol kendi işine yaramayan statlardan
+// daha az etkilensin (ör. ST'nin defansı, CB'nin hızı kadar önemli değil)
+const OVR_WEIGHTS = {
+  GK:{ gk:.55, physical:.15, speed:.10, defense:.12, passing:.05, attack:.03 },
+  CB:{ defense:.42, physical:.23, speed:.10, passing:.15, attack:.07, gk:.03 },
+  FB:{ defense:.25, speed:.25, physical:.13, passing:.20, attack:.13, gk:.04 },
+  DM:{ defense:.28, passing:.28, physical:.14, speed:.16, attack:.10, gk:.04 },
+  AM:{ passing:.28, attack:.28, speed:.16, physical:.10, defense:.14, gk:.04 },
+  WG:{ speed:.28, attack:.28, passing:.18, physical:.10, defense:.12, gk:.04 },
+  ST:{ attack:.38, physical:.18, speed:.20, passing:.12, defense:.08, gk:.04 },
+};
 function overallRating(p){
   const s=p.stats;
-  if(p.pref==='GK') return Math.round((s.gk*2+s.physical+s.speed+s.defense)/5);
-  return Math.round((s.attack+s.defense+s.speed+s.physical+s.passing)/5);
+  const w=OVR_WEIGHTS[p.pref];
+  if(!w) return Math.round((s.attack+s.defense+s.speed+s.physical+s.passing)/5);
+  let sum=0;
+  for(const k of Object.keys(w)) sum+=(s[k]||0)*w[k];
+  return Math.round(sum);
 }
 function ovrClass(ovr){ return ovr>=82?'ovr-elite':ovr>=72?'ovr-good':ovr>=60?'ovr-avg':'ovr-weak'; }
 function cardTier(ovr){ return ovr>=82?'tier-elite':ovr>=72?'tier-good':ovr>=60?'tier-avg':'tier-weak'; }

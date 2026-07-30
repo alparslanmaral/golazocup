@@ -3,7 +3,7 @@
     "id": 1,
     "name": "Arda Güler",
     "pref": "AM",
-    "nationality": "TR",
+    "nationality": "Türkiye",
     "age": 20,
     "stats": { "attack": 84, "defense": 23, "speed": 67, "physical": 34, "passing": 88, "gk": 10 }
   },
@@ -11,7 +11,7 @@
     "id": 2,
     "name": "Kerem Aktürkoğlu",
     "pref": "WG",
-    "nationality": "TR",
+    "nationality": "Türkiye",
     "age": 25,
     "stats": { "attack": 82, "defense": 18, "speed": 79, "physical": 39, "passing": 65, "gk": 10 }
   },
@@ -19,7 +19,7 @@
     "id": 3,
     "name": "Edin Džeko",
     "pref": "ST",
-    "nationality": "BA",
+    "nationality": "Bosnia",
     "age": 38,
     "stats": { "attack": 87, "defense": 29, "speed": 46, "physical": 86, "passing": 75, "gk": 12 }
   },
@@ -27,41 +27,41 @@
     "id": 4,
     "name": "N'Golo Kanté",
     "pref": "DM",
-    "nationality": "FR",
+    "nationality": "France",
     "age": 33,
     "stats": { "attack": 58, "defense": 87, "speed": 84, "physical": 74, "passing": 83, "gk": 14 }
   },
   {
     "id": 5,
-    "name": "Burak Çelik",
-    "pref": "CB",
-    "nationality": "TR",
-    "age": 28,
-    "stats": { "attack": 46, "defense": 86, "speed": 64, "physical": 82, "passing": 55, "gk": 18 }
+    "name": "Hasan Koçak",
+    "pref": "WG",
+    "nationality": "Türkiye",
+    "age": 23,
+    "stats": { "attack": 76, "defense": 23, "speed": 75, "physical": 56, "passing": 59, "gk": 10 }
   },
   {
     "id": 6,
-    "name": "Emre Arslan",
+    "name": "Alparslan Maral",
     "pref": "FB",
-    "nationality": "TR",
-    "age": 26,
-    "stats": { "attack": 54, "defense": 78, "speed": 80, "physical": 70, "passing": 67, "gk": 15 }
+    "nationality": "Türkiye",
+    "age": 20,
+    "stats": { "attack": 72, "defense": 65, "speed": 73, "physical": 75, "passing": 70, "gk": 10 }
   },
   {
     "id": 7,
-    "name": "Can Güneş",
-    "pref": "WG",
-    "nationality": "TR",
-    "age": 22,
-    "stats": { "attack": 76, "defense": 50, "speed": 86, "physical": 63, "passing": 68, "gk": 10 }
+    "name": "Nick Bilos",
+    "pref": "DM",
+    "nationality": "Croatia",
+    "age": 19,
+    "stats": { "attack": 60, "defense": 61, "speed": 82, "physical": 89, "passing": 60, "gk": 10 }
   },
   {
     "id": 8,
-    "name": "Hakan Aydın",
-    "pref": "ST",
-    "nationality": "TR",
-    "age": 27,
-    "stats": { "attack": 83, "defense": 44, "speed": 78, "physical": 77, "passing": 58, "gk": 11 }
+    "name": "Caner Pehlivan",
+    "pref": "CB",
+    "nationality": "Türkiye",
+    "age": 34,
+    "stats": { "attack": 62, "defense": 74, "speed": 43, "physical": 88, "passing": 80, "gk": 11 }
   },
   {
     "id": 9,
